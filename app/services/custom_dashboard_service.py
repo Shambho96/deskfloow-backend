@@ -150,8 +150,7 @@ async def create_custom_dashboard(
     )
     session.add(dash)
     await session.commit()
-    await session.refresh(dash)
-    return dash
+    return await get_dashboard_by_id(session, dash.id, client_id, user_id, is_owner=True)
 
 
 async def update_custom_dashboard(
@@ -184,8 +183,7 @@ async def update_custom_dashboard(
         dash.shared_members = shared_members
 
     await session.commit()
-    await session.refresh(dash)
-    return dash
+    return await get_dashboard_by_id(session, dashboard_id, client_id, user_id, is_owner=is_owner)
 
 
 async def delete_custom_dashboard(

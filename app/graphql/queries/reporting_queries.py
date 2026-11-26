@@ -2,6 +2,7 @@ import strawberry
 from datetime import datetime, date
 from typing import Optional, List
 from strawberry.types import Info
+from sqlalchemy import inspect
 
 from app.db.session import AsyncSessionLocal
 from app.graphql.helpers import get_auth_context
@@ -44,7 +45,14 @@ def _map_card_to_gql(c) -> CustomReportCardType:
 
 
 def _map_dashboard_to_gql(d) -> CustomDashboardType:
-    cards = [_map_card_to_gql(c) for c in (d.cards or [])]
+    cards = []
+    try:
+        insp = inspect(d)
+        if "cards" not in insp.unloaded and getattr(d, "cards", None):
+            cards = [_map_card_to_gql(c) for c in d.cards]
+    except Exception:
+        cards = []
+
     return CustomDashboardType(
         id=int(d.id),
         client_id=int(d.client_id),
