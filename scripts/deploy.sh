@@ -51,17 +51,17 @@ export IMAGE_TAG="${IMAGE_TAG:-latest}"
 if [ "$ENVIRONMENT" = "dev" ]; then
     echo "[ENVIRONMENT] Development mode selected"
     COMPOSE_FILE="$PROJECT_DIR/docker-compose.dev.yml"
-    PROJECT_NAME="DeskFloow-backend-dev"
+    PROJECT_NAME="deskfloow-backend-dev"
     ENV_FILE="/home/ubuntu/deskfloow/.DeskFloow-dev-env"
 elif [ "$ENVIRONMENT" = "staging" ]; then
     echo "[ENVIRONMENT] Staging mode selected"
     COMPOSE_FILE="$PROJECT_DIR/docker-compose.staging.yml"
-    PROJECT_NAME="DeskFloow-backend-staging"
+    PROJECT_NAME="deskfloow-backend-staging"
     ENV_FILE="/home/ubuntu/deskfloow/.DeskFloow-staging-env"
 else
     echo "[ENVIRONMENT] Production mode selected"
     COMPOSE_FILE="$PROJECT_DIR/docker-compose.prod.yml"
-    PROJECT_NAME="DeskFloow-backend-prod"
+    PROJECT_NAME="deskfloow-backend-prod"
     ENV_FILE="/home/ubuntu/deskfloow/.DeskFloow-env"
 fi
 
