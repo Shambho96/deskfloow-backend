@@ -15,6 +15,7 @@ from app.models.housekeeping import HousekeepingTask, MaintenanceTicket
 from app.models.audit_log import OperationalAuditLog
 from app.models.loyalty import LoyaltyTier
 from app.models.reporting import CustomDashboard, CustomReportCard
+from app.models.report_automation import ReportAutomation, ReportAutomationLog
 from app.models.hotel_config import HotelSpecialRequest, HotelGuestTag
 
 __all__ = [
@@ -39,6 +40,8 @@ __all__ = [
     "LoyaltyTier",
     "CustomDashboard",
     "CustomReportCard",
+    "ReportAutomation",
+    "ReportAutomationLog",
     "HotelSpecialRequest",
     "HotelGuestTag",
 ]
