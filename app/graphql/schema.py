@@ -5,23 +5,40 @@ from app.graphql.queries.operations_queries import OperationsQuery
 from app.graphql.queries.guest_queries import GuestQuery
 from app.graphql.queries.analytics_queries import AnalyticsQuery
 from app.graphql.queries.reporting_queries import ReportingQuery
+from app.graphql.queries.report_automation_queries import ReportAutomationQuery
 from app.graphql.mutations.user_mutations import UserMutation
 from app.graphql.mutations.room_mutations import RoomMutation
 from app.graphql.mutations.operations_mutations import OperationsMutation
 from app.graphql.mutations.guest_mutations import GuestMutation
 from app.graphql.mutations.reporting_mutations import ReportingMutation
+from app.graphql.mutations.report_automation_mutations import ReportAutomationMutation
 from app.graphql.logging_extension import GraphQLLoggerExtension
 
 
 @strawberry.type
-class Query(UserQuery, RoomQuery, OperationsQuery, GuestQuery, AnalyticsQuery, ReportingQuery):
+class Query(
+    UserQuery,
+    RoomQuery,
+    OperationsQuery,
+    GuestQuery,
+    AnalyticsQuery,
+    ReportingQuery,
+    ReportAutomationQuery,
+):
     """Root GraphQL Query Schema."""
 
     pass
 
 
 @strawberry.type
-class Mutation(UserMutation, RoomMutation, OperationsMutation, GuestMutation, ReportingMutation):
+class Mutation(
+    UserMutation,
+    RoomMutation,
+    OperationsMutation,
+    GuestMutation,
+    ReportingMutation,
+    ReportAutomationMutation,
+):
     """Root GraphQL Mutation Schema."""
 
     pass
