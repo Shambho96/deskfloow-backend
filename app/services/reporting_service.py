@@ -189,6 +189,9 @@ async def execute_custom_report(
     metrics = selected_metrics if selected_metrics and len(selected_metrics) > 0 else ["room_revenue"]
     filters = filters or {}
 
+    if (date_to - date_from).days > 730:
+        raise ValueError("Report date range cannot exceed 730 days (2 years).")
+
     # Verify outlets
     outlets_res = await session.execute(select(Outlet).where(Outlet.client_id == client_id, Outlet.id.in_(outlet_ids)))
     outlets = outlets_res.scalars().all()

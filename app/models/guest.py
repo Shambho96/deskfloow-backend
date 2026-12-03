@@ -1,6 +1,6 @@
 from datetime import date
 from typing import List, Optional, TYPE_CHECKING
-from sqlalchemy import BigInteger, Boolean, Date, ForeignKey, String, Text
+from sqlalchemy import BigInteger, Boolean, Date, ForeignKey, Index, String, Text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.base import Base, BigIntPK
@@ -74,3 +74,5 @@ class Guest(Base):
     @property
     def full_name(self) -> str:
         return f"{self.first_name} {self.last_name}".strip()
+
+    __table_args__ = (Index("ix_guests_client_phone", "client_id", "phone"),)

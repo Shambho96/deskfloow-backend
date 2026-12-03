@@ -3,7 +3,12 @@ from datetime import datetime
 from strawberry.types import Info
 
 from app.db.session import AsyncSessionLocal
-from app.graphql.helpers import get_auth_context
+from app.graphql.helpers import (
+    get_auth_context,
+    parse_iso_date,
+    resolve_authorized_outlet,
+    resolve_authorized_outlets,
+)
 from app.services.custom_dashboard_service import (
     create_custom_dashboard,
     update_custom_dashboard,
@@ -37,6 +42,7 @@ class ReportingMutation:
     ) -> CustomDashboardType:
         """Creates a new dashboard workspace."""
         ctx = get_auth_context(info)
+        resolved_outlet_id = resolve_authorized_outlet(ctx, input.outlet_id)
         async with AsyncSessionLocal() as session:
             dash = await create_custom_dashboard(
                 session=session,
@@ -47,7 +53,7 @@ class ReportingMutation:
                 icon=input.icon or "LayoutDashboard",
                 visibility=input.visibility or "PRIVATE",
                 shared_members=input.shared_members or [],
-                outlet_id=input.outlet_id or (int(ctx.outlet_id) if ctx.outlet_id else None),
+                outlet_id=resolved_outlet_id,
             )
             return _map_dashboard_to_gql(dash)
 
@@ -119,8 +125,9 @@ class ReportingMutation:
         Strictly enforces maximum of 10 charts per dashboard.
         """
         ctx = get_auth_context(info)
-        d_from = datetime.strptime(input.date_from, "%Y-%m-%d").date() if input.date_from else None
-        d_to = datetime.strptime(input.date_to, "%Y-%m-%d").date() if input.date_to else None
+        d_from = parse_iso_date(input.date_from, "date_from")
+        d_to = parse_iso_date(input.date_to, "date_to")
+        resolved_outlets = resolve_authorized_outlets(ctx, input.outlet_ids)
 
         async with AsyncSessionLocal() as session:
             card = await add_report_card(
@@ -136,7 +143,7 @@ class ReportingMutation:
                 date_from=d_from,
                 date_to=d_to,
                 selected_metrics=input.selected_metrics or ["room_revenue"],
-                outlet_ids=input.outlet_ids or ([int(ctx.outlet_id)] if ctx.outlet_id else []),
+                outlet_ids=resolved_outlets,
                 filters=input.filters or {},
                 card_width=input.card_width or 1,
                 is_owner=ctx.is_owner,
@@ -152,8 +159,9 @@ class ReportingMutation:
     ) -> CustomReportCardType:
         """Updates title, metrics, or chart presentation of an existing card."""
         ctx = get_auth_context(info)
-        d_from = datetime.strptime(input.date_from, "%Y-%m-%d").date() if input.date_from else None
-        d_to = datetime.strptime(input.date_to, "%Y-%m-%d").date() if input.date_to else None
+        d_from = parse_iso_date(input.date_from, "date_from")
+        d_to = parse_iso_date(input.date_to, "date_to")
+        resolved_outlets = resolve_authorized_outlets(ctx, input.outlet_ids) if input.outlet_ids is not None else None
 
         async with AsyncSessionLocal() as session:
             card = await update_report_card(
@@ -168,7 +176,7 @@ class ReportingMutation:
                 date_from=d_from,
                 date_to=d_to,
                 selected_metrics=input.selected_metrics,
-                outlet_ids=input.outlet_ids,
+                outlet_ids=resolved_outlets,
                 filters=input.filters,
                 card_width=input.card_width,
                 is_owner=ctx.is_owner,

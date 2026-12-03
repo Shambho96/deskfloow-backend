@@ -3,7 +3,7 @@ import strawberry
 from strawberry.types import Info
 
 from app.db.session import AsyncSessionLocal
-from app.graphql.helpers import get_auth_context
+from app.graphql.helpers import allowed_outlet_set, get_auth_context, resolve_authorized_outlet
 from app.graphql.types.report_automation_types import (
     ReportAutomationLogType,
     ReportAutomationType,
@@ -65,9 +65,7 @@ class ReportAutomationQuery:
         outlet_id: Optional[int] = None,
     ) -> List[ReportAutomationType]:
         ctx = get_auth_context(info)
-        resolved_outlet_id = (
-            int(outlet_id) if outlet_id is not None else (int(ctx.outlet_id) if ctx.outlet_id else None)
-        )
+        resolved_outlet_id = resolve_authorized_outlet(ctx, outlet_id)
         async with AsyncSessionLocal() as session:
             items = await list_automations(
                 session=session,
@@ -88,6 +86,8 @@ class ReportAutomationQuery:
                 session=session,
                 automation_id=id,
                 client_id=int(ctx.client_id),
+                allowed_outlets=list(allowed_outlet_set(ctx)),
+                is_owner=ctx.is_owner,
             )
             return map_automation_to_gql(item)
 
@@ -107,5 +107,7 @@ class ReportAutomationQuery:
                 client_id=int(ctx.client_id),
                 limit=limit,
                 offset=offset,
+                allowed_outlets=list(allowed_outlet_set(ctx)),
+                is_owner=ctx.is_owner,
             )
             return [map_log_to_gql(log) for log in logs]

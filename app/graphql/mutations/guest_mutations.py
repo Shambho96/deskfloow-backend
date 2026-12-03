@@ -3,7 +3,7 @@ import strawberry
 from strawberry.types import Info
 
 from app.db.session import AsyncSessionLocal
-from app.graphql.helpers import get_auth_context
+from app.graphql.helpers import get_auth_context, require_admin_role, resolve_authorized_outlet
 from app.graphql.queries.guest_queries import _map_guest_item
 from app.graphql.types.guest_types import (
     CreateGuestInput,
@@ -39,6 +39,7 @@ class GuestMutation:
     async def save_loyalty_tiers(self, info: Info, tiers: List[LoyaltyTierInput]) -> List[LoyaltyTierType]:
         """Save or update custom VIP loyalty tiers and spend thresholds."""
         ctx = get_auth_context(info)
+        require_admin_role(ctx)
         raw_tiers = [
             {
                 "tier_code": t.tier_code,
@@ -167,6 +168,7 @@ class GuestMutation:
     ) -> GuestCRMItemType:
         """Blacklist or un-blacklist a guest."""
         ctx = get_auth_context(info)
+        require_admin_role(ctx)
         async with AsyncSessionLocal() as session:
             guest_dict = await set_guest_blacklist(
                 session, ctx.client_id, ctx.outlet_id, guest_id, is_blacklisted, reason
@@ -179,7 +181,8 @@ class GuestMutation:
     ) -> List[HotelSpecialRequestType]:
         """Save and update configured hotel special requests."""
         ctx = get_auth_context(info)
-        target_outlet = outlet_id or (int(ctx.outlet_id) if ctx.outlet_id else None)
+        require_admin_role(ctx)
+        target_outlet = resolve_authorized_outlet(ctx, outlet_id)
         raw_items = [
             {
                 "code": item.code,
@@ -218,7 +221,8 @@ class GuestMutation:
     ) -> List[HotelGuestTagType]:
         """Save and update configured hotel guest tags."""
         ctx = get_auth_context(info)
-        target_outlet = outlet_id or (int(ctx.outlet_id) if ctx.outlet_id else None)
+        require_admin_role(ctx)
+        target_outlet = resolve_authorized_outlet(ctx, outlet_id)
         raw_items = [
             {
                 "name": item.name,

@@ -18,6 +18,7 @@ from app.services.auth_service import (
 )
 from app.core.dependencies import get_current_user_context
 from app.core.context import UserContext
+from app.core.rate_limit import login_rate_limiter, refresh_rate_limiter
 from app.core.security import create_jwt_token
 from typing import List
 from pydantic import BaseModel
@@ -48,7 +49,7 @@ async def get_my_outlets(
     return [OutletInfo(id=int(o.id), name=o.name, city=o.city) for o in outlets]
 
 
-@router.post("/login", response_model=AuthResponse)
+@router.post("/login", response_model=AuthResponse, dependencies=[Depends(login_rate_limiter)])
 async def login(request: LoginRequest, response: Response, db: AsyncSession = Depends(get_db)):
     """
     User login endpoint. Validates credentials, checks Staff Login Guard,
@@ -84,7 +85,7 @@ async def login(request: LoginRequest, response: Response, db: AsyncSession = De
     )
 
 
-@router.post("/refresh", response_model=AuthResponse)
+@router.post("/refresh", response_model=AuthResponse, dependencies=[Depends(refresh_rate_limiter)])
 async def refresh_session(request: Request, response: Response, db: AsyncSession = Depends(get_db)):
     """
     Refreshes an expired access token using the long-lived HttpOnly refresh_token cookie,
@@ -213,14 +214,18 @@ async def switch_outlet(
             detail=f"Access denied to outlet '{request.target_outlet_id}'",
         )
 
-    # Verify target outlet is active in database
-    outlet_query = select(Outlet).where(Outlet.id == request.target_outlet_id, Outlet.is_active == True)
+    # Verify target outlet is active AND belongs to the caller's client_id
+    outlet_query = select(Outlet).where(
+        Outlet.id == request.target_outlet_id,
+        Outlet.client_id == ctx.client_id,
+        Outlet.is_active == True,
+    )
     outlet_result = await db.execute(outlet_query)
     target_outlet = outlet_result.scalars().first()
     if not target_outlet:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Outlet '{request.target_outlet_id}' is inactive or does not exist.",
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Outlet '{request.target_outlet_id}' is inactive, unauthorized, or does not exist.",
         )
 
     jwt_payload = {

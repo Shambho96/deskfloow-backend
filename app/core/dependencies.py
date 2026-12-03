@@ -39,8 +39,12 @@ async def get_current_user_context(
             token = token.split(" ", 1)[1].strip('"').strip("'").strip()
 
         payload = decode_jwt_token(token)
-        if not payload:
+        if not payload or payload.get("type") != "access":
             last_error = "Invalid or expired session. Please log in again."
+            continue
+
+        if "client_id" not in payload or "outlet_id" not in payload or "role" not in payload:
+            last_error = "Invalid session claims. Please log in again."
             continue
 
         # Double-check Staff Login Guard

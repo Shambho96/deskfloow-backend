@@ -90,7 +90,7 @@ async def update_utility(
     ensure_authorized(ctx)
 
     u = await db.get(Utility, utility_id)
-    if not u or u.outlet_id != int(ctx.outlet_id):
+    if not u or u.client_id != int(ctx.client_id) or u.outlet_id != int(ctx.outlet_id):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Utility with ID {utility_id} not found.",
@@ -104,7 +104,7 @@ async def update_utility(
 
     if building_id is not None:
         b = await db.get(Building, building_id)
-        if not b or b.outlet_id != int(ctx.outlet_id) or not b.is_active:
+        if not b or b.client_id != int(ctx.client_id) or b.outlet_id != int(ctx.outlet_id) or not b.is_active:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Building ID {building_id} not found.",
@@ -116,7 +116,7 @@ async def update_utility(
             u.floor_id = None
         else:
             f = await db.get(Floor, int(floor_id))
-            if not f or f.outlet_id != int(ctx.outlet_id) or not f.is_active:
+            if not f or f.client_id != int(ctx.client_id) or f.outlet_id != int(ctx.outlet_id) or not f.is_active:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=f"Floor ID {floor_id} not found.",
@@ -165,7 +165,7 @@ async def update_utility_status(db: AsyncSession, ctx: UserContext, utility_id: 
         )
 
     u = await db.get(Utility, utility_id)
-    if not u or u.outlet_id != int(ctx.outlet_id):
+    if not u or u.client_id != int(ctx.client_id) or u.outlet_id != int(ctx.outlet_id):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Utility with ID {utility_id} not found.",
@@ -180,7 +180,7 @@ async def update_utility_status(db: AsyncSession, ctx: UserContext, utility_id: 
 async def delete_utility(db: AsyncSession, ctx: UserContext, utility_id: int) -> Dict[str, Any]:
     ensure_authorized(ctx)
     u = await db.get(Utility, utility_id)
-    if not u or u.outlet_id != int(ctx.outlet_id):
+    if not u or u.client_id != int(ctx.client_id) or u.outlet_id != int(ctx.outlet_id):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Utility with ID {utility_id} not found.",
@@ -201,7 +201,7 @@ async def list_utilities(
     ensure_authorized(ctx)
     query = (
         select(Utility)
-        .where(Utility.outlet_id == ctx.outlet_id, Utility.is_active == is_active)
+        .where(Utility.client_id == ctx.client_id, Utility.outlet_id == ctx.outlet_id, Utility.is_active == is_active)
         .order_by(
             Utility.building_id.asc(),
             Utility.floor_id.asc().nullsfirst(),

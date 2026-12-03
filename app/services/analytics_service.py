@@ -106,21 +106,12 @@ async def get_dashboard_analytics(
     # 6. Fetch Reservations for target date & 7-day trend window
     start_trend_date = target_date - timedelta(days=max(1, trend_days - 1))
 
-    trend_reservations_stmt = (
-        select(Reservation)
-        .options(
-            selectinload(Reservation.guest),
-            selectinload(Reservation.room),
-            selectinload(Reservation.category),
-            selectinload(Reservation.folios),
-        )
-        .where(
-            Reservation.client_id == client_id,
-            Reservation.outlet_id == outlet_id,
-            Reservation.status.not_in(["CANCELLED", "NO_SHOW"]),
-            Reservation.check_in_date <= target_date,
-            Reservation.check_out_date > start_trend_date,
-        )
+    trend_reservations_stmt = select(Reservation).where(
+        Reservation.client_id == client_id,
+        Reservation.outlet_id == outlet_id,
+        Reservation.status.not_in(["CANCELLED", "NO_SHOW"]),
+        Reservation.check_in_date <= target_date,
+        Reservation.check_out_date > start_trend_date,
     )
     trend_res = await session.execute(trend_reservations_stmt)
     active_range_reservations = trend_res.scalars().all()
@@ -273,22 +264,23 @@ async def get_dashboard_analytics(
         )
 
     # 14. Room Category Performance & ADR Yield
-    categories_stmt = (
-        select(RoomCategory)
-        .options(selectinload(RoomCategory.rooms))
-        .where(
-            RoomCategory.client_id == client_id,
-            RoomCategory.outlet_id == outlet_id,
-            RoomCategory.is_active.is_(True),
-        )
+    categories_stmt = select(RoomCategory).where(
+        RoomCategory.client_id == client_id,
+        RoomCategory.outlet_id == outlet_id,
+        RoomCategory.is_active.is_(True),
     )
     categories_res = await session.execute(categories_stmt)
     all_categories = categories_res.scalars().all()
 
+    category_room_counts: Dict[int, int] = {}
+    for rm in all_rooms:
+        if rm.category_id is not None:
+            category_room_counts[int(rm.category_id)] = category_room_counts.get(int(rm.category_id), 0) + 1
+
     category_performance_list = []
     for cat in all_categories:
         cat_id = int(cat.id)
-        cat_total_rooms = sum(1 for r in cat.rooms if r.is_active)
+        cat_total_rooms = category_room_counts.get(cat_id, 0)
 
         # Occupied rooms belonging to this category
         cat_occupied_res = [r for r in target_date_inhouse if r.category_id == cat_id]

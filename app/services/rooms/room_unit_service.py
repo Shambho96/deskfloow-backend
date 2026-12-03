@@ -151,8 +151,6 @@ async def create_bulk_rooms(
         created_rooms.append(r)
 
     await db.commit()
-    for r in created_rooms:
-        await db.refresh(r)
 
     return {
         "status": "success",
@@ -180,7 +178,7 @@ async def update_room(
     ensure_authorized(ctx)
 
     room = await db.get(Room, room_id)
-    if not room or room.outlet_id != int(ctx.outlet_id):
+    if not room or room.client_id != int(ctx.client_id) or room.outlet_id != int(ctx.outlet_id):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Room with ID {room_id} not found.",
@@ -188,7 +186,12 @@ async def update_room(
 
     if floor_id is not None:
         floor = await db.get(Floor, floor_id)
-        if not floor or floor.outlet_id != int(ctx.outlet_id) or not floor.is_active:
+        if (
+            not floor
+            or floor.client_id != int(ctx.client_id)
+            or floor.outlet_id != int(ctx.outlet_id)
+            or not floor.is_active
+        ):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Invalid floor ID {floor_id}.",
@@ -200,7 +203,12 @@ async def update_room(
             room.category_id = None
         else:
             cat = await db.get(RoomCategory, int(category_id))
-            if not cat or cat.outlet_id != int(ctx.outlet_id) or not cat.is_active:
+            if (
+                not cat
+                or cat.client_id != int(ctx.client_id)
+                or cat.outlet_id != int(ctx.outlet_id)
+                or not cat.is_active
+            ):
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=f"Invalid category ID {category_id}.",
@@ -211,6 +219,7 @@ async def update_room(
         clean_num = room_number.strip()
         existing = await db.execute(
             select(Room).where(
+                Room.client_id == ctx.client_id,
                 Room.outlet_id == ctx.outlet_id,
                 Room.room_number.ilike(clean_num),
                 Room.id != room_id,
@@ -228,6 +237,11 @@ async def update_room(
         room.custom_name = custom_name.strip() if custom_name else None
 
     if custom_price != "UNSET":
+        if custom_price is not None and custom_price < 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Room price cannot be negative.",
+            )
         room.custom_price = Decimal(str(custom_price)) if custom_price is not None else None
 
     if custom_amenities != "UNSET":
@@ -263,7 +277,7 @@ async def update_room_status(db: AsyncSession, ctx: UserContext, room_id: int, n
         )
 
     room = await db.get(Room, room_id)
-    if not room or room.outlet_id != int(ctx.outlet_id):
+    if not room or room.client_id != int(ctx.client_id) or room.outlet_id != int(ctx.outlet_id):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Room with ID {room_id} not found.",
@@ -278,7 +292,7 @@ async def update_room_status(db: AsyncSession, ctx: UserContext, room_id: int, n
 async def get_room_by_id(db: AsyncSession, ctx: UserContext, room_id: int) -> Room:
     ensure_authorized(ctx)
     room = await db.get(Room, room_id)
-    if not room or room.outlet_id != int(ctx.outlet_id):
+    if not room or room.client_id != int(ctx.client_id) or room.outlet_id != int(ctx.outlet_id):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Room with ID {room_id} not found.",
@@ -290,7 +304,7 @@ async def delete_room(db: AsyncSession, ctx: UserContext, room_id: int) -> Dict[
     ensure_authorized(ctx)
 
     room = await db.get(Room, room_id)
-    if not room or room.outlet_id != int(ctx.outlet_id):
+    if not room or room.client_id != int(ctx.client_id) or room.outlet_id != int(ctx.outlet_id):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Room with ID {room_id} not found.",

@@ -2,7 +2,7 @@ import strawberry
 from strawberry.types import Info
 
 from app.db.session import AsyncSessionLocal
-from app.graphql.helpers import get_auth_context
+from app.graphql.helpers import allowed_outlet_set, get_auth_context, resolve_authorized_outlet
 from app.graphql.queries.report_automation_queries import map_automation_to_gql
 from app.graphql.types.report_automation_types import (
     CreateReportAutomationInput,
@@ -26,7 +26,7 @@ class ReportAutomationMutation:
         input: CreateReportAutomationInput,
     ) -> ReportAutomationType:
         ctx = get_auth_context(info)
-        resolved_outlet_id = int(input.outlet_id) if input.outlet_id is not None else int(ctx.outlet_id or 1)
+        resolved_outlet_id = resolve_authorized_outlet(ctx, input.outlet_id)
         async with AsyncSessionLocal() as session:
             item = await create_automation(
                 session=session,
@@ -61,6 +61,8 @@ class ReportAutomationMutation:
                 session=session,
                 automation_id=id,
                 client_id=int(ctx.client_id),
+                allowed_outlets=list(allowed_outlet_set(ctx)),
+                is_owner=ctx.is_owner,
                 name=input.name,
                 description=input.description,
                 frequency=input.frequency,
@@ -90,6 +92,8 @@ class ReportAutomationMutation:
                 automation_id=id,
                 client_id=int(ctx.client_id),
                 is_active=is_active,
+                allowed_outlets=list(allowed_outlet_set(ctx)),
+                is_owner=ctx.is_owner,
             )
             return map_automation_to_gql(item)
 
@@ -105,4 +109,6 @@ class ReportAutomationMutation:
                 session=session,
                 automation_id=id,
                 client_id=int(ctx.client_id),
+                allowed_outlets=list(allowed_outlet_set(ctx)),
+                is_owner=ctx.is_owner,
             )

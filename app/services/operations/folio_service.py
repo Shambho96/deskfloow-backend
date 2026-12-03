@@ -1,5 +1,6 @@
 from decimal import Decimal
 from typing import Optional, Dict, Any
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.reservation import Reservation
@@ -24,18 +25,29 @@ async def settle_folio_payment(
     saved_response, is_new = await check_or_lock_idempotency(
         session, client_id, outlet_id, idempotency_key, "settleFolioPayment", data
     )
-    if not is_new and saved_response:
+    if not is_new and saved_response is not None:
         p_id = saved_response.get("payment_id")
         existing = await session.get(FolioPayment, p_id)
         if existing:
             return existing
 
     folio_id = data["folio_id"]
-    folio = await session.get(GuestFolio, folio_id)
+    folio_stmt = select(GuestFolio).where(GuestFolio.id == folio_id).with_for_update()
+    folio = (await session.execute(folio_stmt)).scalars().first()
     if not folio or folio.client_id != client_id or folio.outlet_id != outlet_id:
         raise ValueError("Folio not found.")
 
+    if folio.status == "VOID":
+        raise ValueError("Cannot record payment on a voided folio.")
+    if folio.status == "SETTLED" or folio.balance_due <= Decimal("0.00"):
+        raise ValueError("Folio is already settled.")
+
     amount = Decimal(str(data["amount"]))
+    if amount <= Decimal("0.00"):
+        raise ValueError("Payment amount must be greater than zero.")
+    if amount > folio.balance_due:
+        raise ValueError(f"Payment amount (₹{amount}) exceeds remaining balance due (₹{folio.balance_due}).")
+
     receipt_number = generate_random_code("RCP")
 
     payment = FolioPayment(
@@ -56,8 +68,9 @@ async def settle_folio_payment(
     if folio.balance_due == Decimal("0.00"):
         folio.status = "SETTLED"
 
-    # Update parent reservation paid_amount
-    res = await session.get(Reservation, folio.reservation_id)
+    # Update parent reservation paid_amount under row lock
+    res_stmt = select(Reservation).where(Reservation.id == folio.reservation_id).with_for_update()
+    res = (await session.execute(res_stmt)).scalars().first()
     if res:
         res.paid_amount += amount
 

@@ -1,5 +1,5 @@
 from sqlalchemy.orm import Mapped, mapped_column, relationship
-from sqlalchemy import String, BigInteger, ForeignKey, DateTime, Boolean, Date, Text
+from sqlalchemy import String, BigInteger, ForeignKey, DateTime, Boolean, Date, Text, Index
 from typing import Optional, TYPE_CHECKING
 from datetime import datetime, date
 from app.db.base import Base, BigIntPK
@@ -56,6 +56,8 @@ class HousekeepingTask(Base):
 
     room: Mapped["Room"] = relationship("Room")
 
+    __table_args__ = (Index("ix_hk_tasks_outlet_status_completed", "outlet_id", "status", "completed_at"),)
+
 
 class MaintenanceTicket(Base):
     __tablename__ = "maintenance_tickets"
@@ -96,3 +98,13 @@ class MaintenanceTicket(Base):
     resolved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     room: Mapped["Room"] = relationship("Room")
+
+    __table_args__ = (
+        Index(
+            "ix_maint_tickets_outlet_ooo_dates",
+            "outlet_id",
+            "is_room_ooo",
+            "blocked_from_date",
+            "blocked_to_date",
+        ),
+    )

@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 from typing import Optional, Tuple, Any
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, and_
+from sqlalchemy.exc import IntegrityError
 from app.models.idempotency import IdempotencyKey
 
 
@@ -47,23 +48,38 @@ async def check_or_lock_idempotency(
     record = result.scalars().first()
 
     if not record:
-        # Create a new lock record in PROCESSING state
-        new_record = IdempotencyKey(
-            client_id=client_id,
-            outlet_id=outlet_id,
-            idempotency_key=key.strip(),
-            endpoint=endpoint,
-            request_hash=current_hash,
-            status="PROCESSING",
-            expires_at=datetime.utcnow() + timedelta(hours=48),
-        )
-        session.add(new_record)
+        # Use savepoint to handle concurrent identical inserts gracefully
+        try:
+            async with session.begin_nested():
+                new_record = IdempotencyKey(
+                    client_id=client_id,
+                    outlet_id=outlet_id,
+                    idempotency_key=key.strip(),
+                    endpoint=endpoint,
+                    request_hash=current_hash,
+                    status="PROCESSING",
+                    expires_at=datetime.utcnow() + timedelta(hours=48),
+                )
+                session.add(new_record)
+                await session.flush()
+            return None, True
+        except IntegrityError:
+            result = await session.execute(stmt)
+            record = result.scalars().first()
+            if not record:
+                raise RuntimeError(f"An identical request with key '{key}' is currently being processed. Please wait.")
+
+    # Validate endpoint & payload integrity
+    if record.endpoint != endpoint or record.request_hash != current_hash:
+        raise ValueError(f"Idempotency Key '{key}' was previously used with a different request payload.")
+
+    if record.expires_at and record.expires_at < datetime.utcnow():
+        record.request_hash = current_hash
+        record.status = "PROCESSING"
+        record.response_body = None
+        record.expires_at = datetime.utcnow() + timedelta(hours=48)
         await session.flush()
         return None, True
-
-    # Validate payload integrity
-    if record.request_hash != current_hash:
-        raise ValueError(f"Idempotency Key '{key}' was previously used with a different request payload.")
 
     if record.status == "PROCESSING":
         raise RuntimeError(f"An identical request with key '{key}' is currently being processed. Please wait.")

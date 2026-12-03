@@ -7,6 +7,7 @@ from sqlalchemy import (
     UniqueConstraint,
     Numeric,
     Text,
+    Index,
 )
 from typing import Optional, TYPE_CHECKING
 from decimal import Decimal
@@ -60,4 +61,7 @@ class Room(Base):
     floor: Mapped["Floor"] = relationship("Floor", back_populates="rooms")
     category: Mapped[Optional["RoomCategory"]] = relationship("RoomCategory", back_populates="rooms")
 
-    __table_args__ = (UniqueConstraint("outlet_id", "room_number", name="uq_room_outlet_number"),)
+    __table_args__ = (
+        UniqueConstraint("outlet_id", "room_number", name="uq_room_outlet_number"),
+        Index("ix_rooms_outlet_active_status", "outlet_id", "is_active", "status"),
+    )

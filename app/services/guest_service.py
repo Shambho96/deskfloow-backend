@@ -4,6 +4,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import uuid
 
 from sqlalchemy import and_, case, desc, func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -63,15 +64,33 @@ async def get_outlet_guests(
             )
         )
 
-    # Load all matching guests to compute dynamic tier and stats
-    # For large datasets this is typically joined, but here we preload reservations & folios for accurate outlet scoping
-    stmt = stmt.options(
-        selectinload(Guest.reservations),
-        selectinload(Guest.folios),
-    ).order_by(Guest.id.desc())
+    # When no specific tier filter is active, paginate in SQL first so we only load
+    # reservations and folios for the current page of guests.
+    has_tier_filter = bool(tier_filter and tier_filter.upper() not in ("ALL", "ANY"))
 
-    result = await session.execute(stmt)
-    all_guests = result.scalars().all()
+    if not has_tier_filter:
+        count_stmt = select(func.count()).select_from(stmt.subquery())
+        total_count = int((await session.execute(count_stmt)).scalar() or 0)
+        total_pages = max(1, (total_count + limit - 1) // limit)
+        safe_page = max(1, min(page, total_pages))
+        offset = (safe_page - 1) * limit
+
+        paged_stmt = (
+            stmt.options(
+                selectinload(Guest.reservations),
+                selectinload(Guest.folios),
+            )
+            .order_by(Guest.id.desc())
+            .offset(offset)
+            .limit(limit)
+        )
+        all_guests = (await session.execute(paged_stmt)).scalars().all()
+    else:
+        stmt = stmt.options(
+            selectinload(Guest.reservations),
+            selectinload(Guest.folios),
+        ).order_by(Guest.id.desc())
+        all_guests = (await session.execute(stmt)).scalars().all()
 
     # Process and compute outlet-scoped metrics
     enriched_items = []
@@ -166,6 +185,9 @@ async def get_outlet_guests(
         )
 
     # Pagination
+    if not has_tier_filter:
+        return enriched_items, total_count, total_pages
+
     total_count = len(enriched_items)
     total_pages = max(1, (total_count + limit - 1) // limit)
     start_idx = (page - 1) * limit
@@ -332,25 +354,86 @@ async def get_outlet_crm_stats(
     outlet_id: int,
 ) -> Dict[str, Any]:
     """
-    Calculates outlet-specific CRM KPIs and Tier breakdowns.
+    Calculates outlet-specific CRM KPIs and Tier breakdowns using SQL aggregations.
     """
-    # Fetch all guests for this outlet
-    items, total_count, _ = await get_outlet_guests(session, client_id, outlet_id, limit=5000)
-
     tiers = await get_loyalty_tiers(session, client_id, outlet_id)
 
-    repeat_guests = sum(1 for item in items if item["total_stays"] > 1)
-    repeat_rate = round((repeat_guests / total_count * 100), 1) if total_count > 0 else 0.0
+    outlet_reservation_guest_ids = select(Reservation.guest_id).where(Reservation.outlet_id == outlet_id).distinct()
 
-    kyc_verified_count = sum(1 for item in items if item["id_verified"])
-    blacklisted_count = sum(1 for item in items if item["is_blacklisted"])
+    fulfilled_stays_sub = (
+        select(
+            Reservation.guest_id.label("guest_id"),
+            func.count(Reservation.id).label("stays_count"),
+            func.coalesce(func.sum(Reservation.grand_total), 0.0).label("grand_total_sum"),
+        )
+        .where(
+            Reservation.client_id == client_id,
+            Reservation.outlet_id == outlet_id,
+            Reservation.status.in_(["CHECKED_IN", "CHECKED_OUT"]),
+        )
+        .group_by(Reservation.guest_id)
+        .subquery()
+    )
 
-    # Count breakdown per configured tier
+    fulfilled_paid_sub = (
+        select(
+            GuestFolio.guest_id.label("guest_id"),
+            func.coalesce(func.sum(GuestFolio.paid_amount), 0.0).label("paid_sum"),
+        )
+        .join(Reservation, GuestFolio.reservation_id == Reservation.id)
+        .where(
+            GuestFolio.client_id == client_id,
+            GuestFolio.outlet_id == outlet_id,
+            Reservation.outlet_id == outlet_id,
+            Reservation.status.in_(["CHECKED_IN", "CHECKED_OUT"]),
+        )
+        .group_by(GuestFolio.guest_id)
+        .subquery()
+    )
+
+    stats_stmt = (
+        select(
+            Guest.id,
+            Guest.id_verified,
+            Guest.is_blacklisted,
+            func.coalesce(fulfilled_stays_sub.c.stays_count, 0).label("stays_count"),
+            func.coalesce(fulfilled_stays_sub.c.grand_total_sum, 0.0).label("grand_total_sum"),
+            func.coalesce(fulfilled_paid_sub.c.paid_sum, 0.0).label("paid_sum"),
+        )
+        .outerjoin(fulfilled_stays_sub, Guest.id == fulfilled_stays_sub.c.guest_id)
+        .outerjoin(fulfilled_paid_sub, Guest.id == fulfilled_paid_sub.c.guest_id)
+        .where(
+            Guest.client_id == client_id,
+            or_(
+                Guest.outlet_id == outlet_id,
+                Guest.id.in_(outlet_reservation_guest_ids),
+            ),
+        )
+    )
+
+    rows = (await session.execute(stats_stmt)).all()
+    total_count = len(rows)
+    repeat_guests = 0
+    kyc_verified_count = 0
+    blacklisted_count = 0
     tier_counts: Dict[str, int] = {t.tier_code.upper(): 0 for t in tiers}
-    for item in items:
-        code = item.get("tier_code", "").upper()
+
+    for row in rows:
+        stays = int(row.stays_count or 0)
+        if stays > 1:
+            repeat_guests += 1
+        if row.id_verified:
+            kyc_verified_count += 1
+        if row.is_blacklisted:
+            blacklisted_count += 1
+        paid = float(row.paid_sum or 0.0)
+        spend = paid if paid > 0.0 or stays == 0 else float(row.grand_total_sum or 0.0)
+        resolved = resolve_guest_tier(spend, stays, tiers)
+        code = resolved.tier_code.upper()
         if code in tier_counts:
             tier_counts[code] += 1
+
+    repeat_rate = round((repeat_guests / total_count * 100), 1) if total_count > 0 else 0.0
 
     tier_breakdowns = [
         {
@@ -387,7 +470,7 @@ async def create_crm_guest(
         raise ValueError("Phone number is required.")
 
     # Check if guest with phone already exists under this client
-    stmt = select(Guest).where(Guest.client_id == client_id, Guest.phone == phone)
+    stmt = select(Guest).where(Guest.client_id == client_id, Guest.phone == phone).with_for_update()
     result = await session.execute(stmt)
     existing = result.scalars().first()
 
@@ -455,8 +538,17 @@ async def create_crm_guest(
         tags=data.get("tags") or [],
         notes=[],
     )
-    session.add(guest)
-    await session.commit()
+    try:
+        async with session.begin_nested():
+            session.add(guest)
+        await session.commit()
+    except IntegrityError:
+        await session.rollback()
+        race_res = await session.execute(select(Guest).where(Guest.client_id == client_id, Guest.phone == phone))
+        race_existing = race_res.scalars().first()
+        if race_existing:
+            return (await get_guest_by_id(session, client_id, outlet_id, race_existing.id)) or {}
+        raise
 
     return (await get_guest_by_id(session, client_id, outlet_id, guest.id)) or {}
 
@@ -561,8 +653,15 @@ async def add_guest_crm_note(
     """
     Appends a new timestamped note to the guest profile notes timeline.
     """
-    guest = await session.get(Guest, guest_id)
-    if not guest or guest.client_id != client_id:
+    clean_note = (note_text or "").strip()
+    if not clean_note:
+        raise ValueError("Note text cannot be empty.")
+
+    guest_res = await session.execute(
+        select(Guest).where(Guest.id == guest_id, Guest.client_id == client_id).with_for_update()
+    )
+    guest = guest_res.scalars().first()
+    if not guest:
         raise ValueError("Guest not found.")
 
     current_notes = list(guest.notes or [])
@@ -570,7 +669,7 @@ async def add_guest_crm_note(
         "id": str(uuid.uuid4())[:8],
         "author_name": author_name or "Staff",
         "outlet_id": outlet_id,
-        "text": note_text.strip(),
+        "text": clean_note,
         "created_at": datetime.now().isoformat(),
     }
     current_notes.append(new_note)

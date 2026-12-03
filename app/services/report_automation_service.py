@@ -40,6 +40,8 @@ async def get_automation_by_id(
     session: AsyncSession,
     automation_id: int,
     client_id: int,
+    allowed_outlets: Optional[List[int]] = None,
+    is_owner: bool = False,
 ) -> ReportAutomation:
     res = await session.execute(
         select(ReportAutomation).where(
@@ -50,6 +52,8 @@ async def get_automation_by_id(
     item = res.scalar_one_or_none()
     if not item:
         raise Exception(f"Report automation #{automation_id} not found.")
+    if not is_owner and allowed_outlets is not None and item.outlet_id not in set(int(x) for x in allowed_outlets):
+        raise PermissionError("Unauthorized: You do not have permission for this automation's outlet.")
     return item
 
 
@@ -99,6 +103,8 @@ async def update_automation(
     session: AsyncSession,
     automation_id: int,
     client_id: int,
+    allowed_outlets: Optional[List[int]] = None,
+    is_owner: bool = False,
     name: Optional[str] = None,
     description: Optional[str] = None,
     frequency: Optional[str] = None,
@@ -112,7 +118,7 @@ async def update_automation(
     whatsapp_enabled: Optional[bool] = None,
     whatsapp_recipients: Optional[List[str]] = None,
 ) -> ReportAutomation:
-    item = await get_automation_by_id(session, automation_id, client_id)
+    item = await get_automation_by_id(session, automation_id, client_id, allowed_outlets, is_owner)
 
     if name is not None:
         item.name = name.strip()
@@ -149,8 +155,10 @@ async def toggle_automation(
     automation_id: int,
     client_id: int,
     is_active: bool,
+    allowed_outlets: Optional[List[int]] = None,
+    is_owner: bool = False,
 ) -> ReportAutomation:
-    item = await get_automation_by_id(session, automation_id, client_id)
+    item = await get_automation_by_id(session, automation_id, client_id, allowed_outlets, is_owner)
     item.is_active = bool(is_active)
     await session.commit()
     await session.refresh(item)
@@ -161,8 +169,10 @@ async def delete_automation(
     session: AsyncSession,
     automation_id: int,
     client_id: int,
+    allowed_outlets: Optional[List[int]] = None,
+    is_owner: bool = False,
 ) -> bool:
-    item = await get_automation_by_id(session, automation_id, client_id)
+    item = await get_automation_by_id(session, automation_id, client_id, allowed_outlets, is_owner)
     await session.delete(item)
     await session.commit()
     return True
@@ -174,14 +184,18 @@ async def list_automation_logs(
     client_id: int,
     limit: int = 20,
     offset: int = 0,
+    allowed_outlets: Optional[List[int]] = None,
+    is_owner: bool = False,
 ) -> List[ReportAutomationLog]:
-    await get_automation_by_id(session, automation_id, client_id)
+    await get_automation_by_id(session, automation_id, client_id, allowed_outlets, is_owner)
+    safe_limit = max(1, min(100, int(limit or 20)))
+    safe_offset = max(0, int(offset or 0))
     stmt = (
         select(ReportAutomationLog)
         .where(ReportAutomationLog.automation_id == automation_id)
         .order_by(ReportAutomationLog.triggered_at.desc(), ReportAutomationLog.id.desc())
-        .limit(limit)
-        .offset(offset)
+        .limit(safe_limit)
+        .offset(safe_offset)
     )
     res = await session.execute(stmt)
     return list(res.scalars().all())

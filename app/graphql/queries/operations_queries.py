@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from app.db.session import AsyncSessionLocal
-from app.graphql.helpers import get_auth_context
+from app.graphql.helpers import get_auth_context, parse_iso_date
 from app.models.folio import GuestFolio
 from app.models.guest import Guest
 from app.services.operations_service import (
@@ -183,10 +183,11 @@ class OperationsQuery:
     ) -> OperationsTapeChartPayload:
         """Fetch 7-day multi-room tape chart window."""
         ctx = get_auth_context(info)
-        start_date = datetime.strptime(start_date_str, "%Y-%m-%d").date()
+        start_date = parse_iso_date(start_date_str, "start_date_str") or datetime.utcnow().date()
+        safe_days = max(1, min(60, int(days_count or 7)))
 
         async with AsyncSessionLocal() as session:
-            raw = await get_operations_tape_chart(session, ctx.client_id, ctx.outlet_id, start_date, days_count)
+            raw = await get_operations_tape_chart(session, ctx.client_id, ctx.outlet_id, start_date, safe_days)
 
             rooms = [
                 OperationsBoardRoomType(
@@ -385,7 +386,8 @@ class OperationsQuery:
     ) -> List[ReservationType]:
         """Returns property reservations for the PMS Reservation List & Room Allotment view."""
         ctx = get_auth_context(info)
-        target_date = datetime.strptime(date_str, "%Y-%m-%d").date() if date_str else None
+        target_date = parse_iso_date(date_str, "date_str")
+        safe_limit = max(1, min(300, int(limit or 150)))
         async with AsyncSessionLocal() as session:
             items = await get_reservations_list(
                 session,
@@ -395,7 +397,7 @@ class OperationsQuery:
                 status_filter=status_filter,
                 booking_source=booking_source,
                 unassigned_only=unassigned_only,
-                limit=limit,
+                limit=safe_limit,
             )
             return [map_reservation(r) for r in items]
 

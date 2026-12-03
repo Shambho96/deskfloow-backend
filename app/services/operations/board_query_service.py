@@ -2,7 +2,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from typing import Optional, List, Dict, Any
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, and_, or_, not_, func
+from sqlalchemy import select, and_, or_, not_, func, case
 from sqlalchemy.orm import selectinload
 
 from app.models.building import Building
@@ -400,35 +400,42 @@ async def get_reservations_page(
             ]
         )
 
-    # Date-scoped KPI counts
+    # Date-scoped KPI counts (single aggregate query)
     today = date.today()
-    all_count = (await session.execute(select(func.count(Reservation.id)).where(*base_conditions))).scalar() or 0
-    unassigned_count = (
+    kpi_row = (
         await session.execute(
-            select(func.count(Reservation.id)).where(
-                *base_conditions,
-                Reservation.room_id.is_(None),
-                Reservation.status.in_(["RESERVED", "CHECKED_IN"]),
-            )
+            select(
+                func.count(Reservation.id).label("all_count"),
+                func.count(
+                    case(
+                        (
+                            and_(
+                                Reservation.room_id.is_(None),
+                                Reservation.status.in_(["RESERVED", "CHECKED_IN"]),
+                            ),
+                            1,
+                        )
+                    )
+                ).label("unassigned_count"),
+                func.count(
+                    case(
+                        (
+                            and_(
+                                Reservation.check_in_date == today,
+                                Reservation.status == "RESERVED",
+                            ),
+                            1,
+                        )
+                    )
+                ).label("arriving_today_count"),
+                func.count(case((Reservation.status == "CHECKED_IN", 1))).label("checked_in_count"),
+            ).where(*base_conditions)
         )
-    ).scalar() or 0
-    arriving_today_count = (
-        await session.execute(
-            select(func.count(Reservation.id)).where(
-                *base_conditions,
-                Reservation.check_in_date == today,
-                Reservation.status == "RESERVED",
-            )
-        )
-    ).scalar() or 0
-    checked_in_count = (
-        await session.execute(
-            select(func.count(Reservation.id)).where(
-                *base_conditions,
-                Reservation.status == "CHECKED_IN",
-            )
-        )
-    ).scalar() or 0
+    ).one()
+    all_count = kpi_row.all_count or 0
+    unassigned_count = kpi_row.unassigned_count or 0
+    arriving_today_count = kpi_row.arriving_today_count or 0
+    checked_in_count = kpi_row.checked_in_count or 0
 
     # Filtered conditions
     filter_conditions = list(base_conditions)
@@ -544,7 +551,7 @@ async def get_category_availability(
 
     output: List[Dict[str, Any]] = []
     for cat in categories:
-        total_rooms = sum(1 for r in rooms if r.category_id == cat.id and r.status != "OOO")
+        total_rooms = sum(1 for r in rooms if r.category_id == cat.id and r.status not in ("OOO", "MAINTENANCE"))
         cat_res = [r for r in res_rows if r.category_id == cat.id]
         max_booked = 0
         curr = check_in

@@ -37,6 +37,12 @@ async def create_room_category(
 
     amenities_str = ",".join([a.strip() for a in amenities if a.strip()]) if amenities else ""
 
+    if base_price < 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Base price cannot be negative.",
+        )
+
     new_cat = RoomCategory(
         client_id=ctx.client_id,
         outlet_id=ctx.outlet_id,
@@ -69,7 +75,7 @@ async def update_room_category(
     ensure_authorized(ctx)
 
     cat = await db.get(RoomCategory, category_id)
-    if not cat or cat.outlet_id != int(ctx.outlet_id):
+    if not cat or cat.client_id != int(ctx.client_id) or cat.outlet_id != int(ctx.outlet_id):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Room category with ID {category_id} not found.",
@@ -79,6 +85,7 @@ async def update_room_category(
         clean_name = name.strip()
         existing = await db.execute(
             select(RoomCategory).where(
+                RoomCategory.client_id == ctx.client_id,
                 RoomCategory.outlet_id == ctx.outlet_id,
                 RoomCategory.name.ilike(clean_name),
                 RoomCategory.id != category_id,
@@ -95,6 +102,11 @@ async def update_room_category(
     if code is not None:
         cat.code = code.strip().upper() if code else None
     if base_price is not None:
+        if base_price < 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Base price cannot be negative.",
+            )
         cat.base_price = Decimal(str(base_price))
     if max_adults is not None:
         cat.max_adults = max_adults
@@ -114,7 +126,7 @@ async def delete_room_category(db: AsyncSession, ctx: UserContext, category_id: 
     ensure_authorized(ctx)
 
     cat = await db.get(RoomCategory, category_id)
-    if not cat or cat.outlet_id != int(ctx.outlet_id):
+    if not cat or cat.client_id != int(ctx.client_id) or cat.outlet_id != int(ctx.outlet_id):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Room category with ID {category_id} not found.",
@@ -147,7 +159,11 @@ async def list_room_categories(db: AsyncSession, ctx: UserContext, is_active: bo
             func.count(Room.id).filter(Room.is_active == True).label("room_count"),
         )
         .outerjoin(Room, RoomCategory.id == Room.category_id)
-        .where(RoomCategory.outlet_id == ctx.outlet_id, RoomCategory.is_active == is_active)
+        .where(
+            RoomCategory.client_id == ctx.client_id,
+            RoomCategory.outlet_id == ctx.outlet_id,
+            RoomCategory.is_active == is_active,
+        )
         .group_by(RoomCategory.id)
         .order_by(RoomCategory.name.asc())
     )
@@ -159,7 +175,7 @@ async def list_room_categories(db: AsyncSession, ctx: UserContext, is_active: bo
 async def get_room_category_by_id(db: AsyncSession, ctx: UserContext, category_id: int) -> RoomCategory:
     ensure_authorized(ctx)
     cat = await db.get(RoomCategory, category_id)
-    if not cat or cat.outlet_id != int(ctx.outlet_id):
+    if not cat or cat.client_id != int(ctx.client_id) or cat.outlet_id != int(ctx.outlet_id):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Room category with ID {category_id} not found.",

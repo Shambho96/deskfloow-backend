@@ -1,7 +1,9 @@
+import asyncio
 import base64
 import hmac
 import hashlib
 import os
+import uuid
 import bcrypt
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Dict, Any
@@ -17,6 +19,11 @@ def hash_password(password: str) -> str:
     return bcrypt.hashpw(pwd_bytes, salt).decode("utf-8")
 
 
+async def hash_password_async(password: str) -> str:
+    """Non-blocking bcrypt password hashing in worker thread."""
+    return await asyncio.to_thread(hash_password, password)
+
+
 def verify_password(plain_password: str, hashed_password: str) -> bool:
     """Verifies plain text password against bcrypt hash."""
     try:
@@ -25,6 +32,11 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
         return bcrypt.checkpw(pwd_bytes, hash_bytes)
     except Exception:
         return False
+
+
+async def verify_password_async(plain_password: str, hashed_password: str) -> bool:
+    """Non-blocking bcrypt verification in worker thread."""
+    return await asyncio.to_thread(verify_password, plain_password, hashed_password)
 
 
 def create_jwt_token(payload: Dict[str, Any], expires_minutes: Optional[int] = None) -> str:
@@ -41,10 +53,11 @@ def create_jwt_token(payload: Dict[str, Any], expires_minutes: Optional[int] = N
 
 
 def create_refresh_token(user_id: Any) -> str:
-    """Generates a signed Refresh JWT token."""
+    """Generates a signed Refresh JWT token with unique jti."""
     expire = datetime.now(timezone.utc) + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
     payload = {
         "sub": str(user_id),
+        "jti": uuid.uuid4().hex,
         "type": "refresh",
         "exp": expire,
         "iat": datetime.now(timezone.utc),

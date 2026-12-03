@@ -1,4 +1,6 @@
 import strawberry
+from strawberry.extensions import DisableIntrospection, QueryDepthLimiter
+from app.config import settings
 from app.graphql.queries.user_queries import UserQuery
 from app.graphql.queries.room_queries import RoomQuery
 from app.graphql.queries.operations_queries import OperationsQuery
@@ -44,4 +46,8 @@ class Mutation(
     pass
 
 
-schema = strawberry.Schema(query=Query, mutation=Mutation, extensions=[GraphQLLoggerExtension])
+extensions = [GraphQLLoggerExtension, QueryDepthLimiter(max_depth=10)]
+if settings.ENVIRONMENT == "production":
+    extensions.append(DisableIntrospection())
+
+schema = strawberry.Schema(query=Query, mutation=Mutation, extensions=extensions)

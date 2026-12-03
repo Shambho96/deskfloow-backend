@@ -49,13 +49,14 @@ class AnalyticsQuery:
         else:
             parsed_date = datetime.utcnow().date()
 
+        safe_trend_days = max(1, min(90, int(trend_days or 7)))
         async with AsyncSessionLocal() as session:
             raw = await get_dashboard_analytics(
                 session=session,
                 client_id=int(ctx.client_id),
                 outlet_id=resolved_outlet_id,
                 target_date=parsed_date,
-                trend_days=trend_days,
+                trend_days=safe_trend_days,
             )
 
         kpis = KPISummaryType(**raw["kpis"])

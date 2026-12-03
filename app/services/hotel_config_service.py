@@ -162,8 +162,6 @@ async def get_hotel_special_requests(
     Returns all special requests configured for the outlet.
     Auto-seeds default hotel special requests if none exist.
     """
-    await ensure_hotel_config_tables(session)
-
     stmt = (
         select(HotelSpecialRequest)
         .where(HotelSpecialRequest.client_id == client_id)
@@ -191,14 +189,14 @@ async def save_hotel_special_requests(
     """
     Saves or replaces the special requests configuration for an outlet.
     """
-    await ensure_hotel_config_tables(session)
+    if outlet_id is None:
+        raise ValueError("outlet_id is required when saving hotel special requests.")
 
     # Delete existing requests for this outlet
     del_stmt = delete(HotelSpecialRequest).where(
         HotelSpecialRequest.client_id == client_id,
+        HotelSpecialRequest.outlet_id == outlet_id,
     )
-    if outlet_id is not None:
-        del_stmt = del_stmt.where(HotelSpecialRequest.outlet_id == outlet_id)
 
     await session.execute(del_stmt)
 
@@ -235,8 +233,6 @@ async def get_hotel_guest_tags(
     Returns all guest tags configured for the outlet.
     Auto-seeds default hotel guest tags if none exist.
     """
-    await ensure_hotel_config_tables(session)
-
     stmt = (
         select(HotelGuestTag)
         .where(HotelGuestTag.client_id == client_id)
@@ -264,13 +260,13 @@ async def save_hotel_guest_tags(
     """
     Saves or replaces the guest tags configuration for an outlet.
     """
-    await ensure_hotel_config_tables(session)
+    if outlet_id is None:
+        raise ValueError("outlet_id is required when saving hotel guest tags.")
 
     del_stmt = delete(HotelGuestTag).where(
         HotelGuestTag.client_id == client_id,
+        HotelGuestTag.outlet_id == outlet_id,
     )
-    if outlet_id is not None:
-        del_stmt = del_stmt.where(HotelGuestTag.outlet_id == outlet_id)
 
     await session.execute(del_stmt)
 

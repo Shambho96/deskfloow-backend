@@ -104,6 +104,9 @@ class FolioLineItem(Base):
 
     folio: Mapped["GuestFolio"] = relationship("GuestFolio", back_populates="line_items")
 
+    __table_args__ = (Index("ix_folio_line_items_client_outlet_posted", "client_id", "outlet_id", "posted_at"),)
+    __table_args__ = (Index("ix_folio_line_items_client_outlet_posted", "client_id", "outlet_id", "posted_at"),)
+
 
 class FolioPayment(Base):
     __tablename__ = "folio_payments"
@@ -134,5 +137,5 @@ class FolioPayment(Base):
 
     __table_args__ = (
         UniqueConstraint("outlet_id", "idempotency_key", name="uq_payment_idempotency"),
-        Index("ix_payments_folio", "folio_id"),
+        Index("ix_folio_payments_client_outlet_date_status", "client_id", "outlet_id", "payment_date", "status"),
     )

@@ -5,7 +5,12 @@ from strawberry.types import Info
 from sqlalchemy import inspect
 
 from app.db.session import AsyncSessionLocal
-from app.graphql.helpers import get_auth_context
+from app.graphql.helpers import (
+    get_auth_context,
+    parse_iso_date,
+    resolve_authorized_outlet,
+    resolve_authorized_outlets,
+)
 from app.services.reporting_service import execute_custom_report, resolve_date_range
 from app.services.custom_dashboard_service import (
     list_dashboards_for_user,
@@ -91,21 +96,10 @@ class ReportingQuery:
         """
         ctx = get_auth_context(info)
 
-        # Resolve authorized outlet IDs
-        resolved_outlets = outlet_ids or ([int(ctx.outlet_id)] if ctx.outlet_id else [])
-        if not resolved_outlets:
-            resolved_outlets = [int(ctx.outlet_id)] if ctx.outlet_id else [1]
-
-        # Security check
-        if not ctx.is_owner:
-            allowed = set([int(x) for x in ctx.allowed_outlets] + [int(ctx.outlet_id)])
-            for oid in resolved_outlets:
-                if oid not in allowed:
-                    raise Exception(f"Unauthorized: You do not have permission for outlet #{oid}.")
-
-        # Parse date range
-        parsed_from = datetime.strptime(date_from, "%Y-%m-%d").date() if date_from else None
-        parsed_to = datetime.strptime(date_to, "%Y-%m-%d").date() if date_to else None
+        # Resolve authorized outlet IDs and parse date range safely
+        resolved_outlets = resolve_authorized_outlets(ctx, outlet_ids)
+        parsed_from = parse_iso_date(date_from, "date_from")
+        parsed_to = parse_iso_date(date_to, "date_to")
         start_d, end_d = resolve_date_range(date_preset, parsed_from, parsed_to)
 
         async with AsyncSessionLocal() as session:
@@ -157,9 +151,7 @@ class ReportingQuery:
         Returns all dashboard workspaces accessible to current user.
         """
         ctx = get_auth_context(info)
-        resolved_outlet_id = (
-            int(outlet_id) if outlet_id is not None else (int(ctx.outlet_id) if ctx.outlet_id else None)
-        )
+        resolved_outlet_id = resolve_authorized_outlet(ctx, outlet_id)
 
         async with AsyncSessionLocal() as session:
             dashboards = await list_dashboards_for_user(
@@ -188,5 +180,6 @@ class ReportingQuery:
                 client_id=int(ctx.client_id),
                 user_id=int(ctx.user_id),
                 is_owner=ctx.is_owner,
+                outlet_id=int(ctx.outlet_id) if ctx.outlet_id else None,
             )
             return _map_dashboard_to_gql(dash)

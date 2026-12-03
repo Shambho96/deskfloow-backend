@@ -3,7 +3,7 @@ import strawberry
 from strawberry.types import Info
 
 from app.db.session import AsyncSessionLocal
-from app.graphql.helpers import get_auth_context
+from app.graphql.helpers import get_auth_context, resolve_authorized_outlet
 from app.graphql.types.guest_types import (
     GuestCRMItemType,
     GuestCRMStatsType,
@@ -115,7 +115,7 @@ class GuestQuery:
     ) -> List[HotelSpecialRequestType]:
         """Fetch configured hotel special requests for the outlet."""
         ctx = get_auth_context(info)
-        target_outlet = outlet_id or (int(ctx.outlet_id) if ctx.outlet_id else None)
+        target_outlet = resolve_authorized_outlet(ctx, outlet_id)
         async with AsyncSessionLocal() as session:
             items = await get_hotel_special_requests(session, int(ctx.client_id), target_outlet)
             return [
@@ -139,7 +139,7 @@ class GuestQuery:
     async def hotel_guest_tags(self, info: Info, outlet_id: Optional[int] = None) -> List[HotelGuestTagType]:
         """Fetch configured hotel guest tags for the outlet."""
         ctx = get_auth_context(info)
-        target_outlet = outlet_id or (int(ctx.outlet_id) if ctx.outlet_id else None)
+        target_outlet = resolve_authorized_outlet(ctx, outlet_id)
         async with AsyncSessionLocal() as session:
             tags = await get_hotel_guest_tags(session, int(ctx.client_id), target_outlet)
             return [
@@ -170,6 +170,8 @@ class GuestQuery:
     ) -> GuestPaginationPayloadType:
         """Fetch outlet-scoped guests with dynamic loyalty tiers, spend metrics, and search."""
         ctx = get_auth_context(info)
+        safe_page = max(1, int(page or 1))
+        safe_limit = max(1, min(200, int(limit or 50)))
         async with AsyncSessionLocal() as session:
             items, total_count, total_pages = await get_outlet_guests(
                 session=session,
@@ -179,14 +181,14 @@ class GuestQuery:
                 tier_filter=tier_code,
                 id_verified=id_verified,
                 is_blacklisted=is_blacklisted,
-                page=page,
-                limit=limit,
+                page=safe_page,
+                limit=safe_limit,
             )
             mapped_items = [_map_guest_item(item) for item in items]
             return GuestPaginationPayloadType(
                 items=mapped_items,
                 total_count=total_count,
-                page=page,
+                page=safe_page,
                 total_pages=total_pages,
             )
 
