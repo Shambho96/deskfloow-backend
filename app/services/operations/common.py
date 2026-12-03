@@ -24,14 +24,17 @@ _target_audience_columns_verified = False
 
 
 async def ensure_target_audience_columns(session: AsyncSession) -> None:
-    """Ensures purpose_of_visit exists on reservations and guests tables in DB."""
+    """Ensures purpose_of_visit and reservation_notes exist on reservations and guests tables in DB."""
     global _target_audience_columns_verified
     if _target_audience_columns_verified:
         return
     try:
-        conn = await session.connection()
-        await conn.execute(text("ALTER TABLE reservations ADD COLUMN IF NOT EXISTS purpose_of_visit VARCHAR(50);"))
-        await conn.execute(text("ALTER TABLE guests ADD COLUMN IF NOT EXISTS purpose_of_visit VARCHAR(50);"))
+        from app.db.session import engine
+
+        async with engine.begin() as conn:
+            await conn.execute(text("ALTER TABLE reservations ADD COLUMN IF NOT EXISTS purpose_of_visit VARCHAR(50);"))
+            await conn.execute(text("ALTER TABLE reservations ADD COLUMN IF NOT EXISTS reservation_notes TEXT;"))
+            await conn.execute(text("ALTER TABLE guests ADD COLUMN IF NOT EXISTS purpose_of_visit VARCHAR(50);"))
         _target_audience_columns_verified = True
     except Exception:
         pass

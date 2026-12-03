@@ -4,18 +4,111 @@ Handles query generation, metric aggregation, time grouping, and chart series tr
 """
 
 from datetime import date, datetime, timedelta
-from decimal import Decimal
 from typing import Dict, Any, List, Optional, Tuple
-from sqlalchemy import select, func, and_, or_, cast, Date
+from sqlalchemy import select, func, and_, or_
+from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.outlet import Outlet
 from app.models.room import Room
-from app.models.room_category import RoomCategory
 from app.models.reservation import Reservation
-from app.models.guest import Guest
 from app.models.folio import GuestFolio, FolioLineItem, FolioPayment
-from app.models.housekeeping import HousekeepingTask
+from app.models.housekeeping import HousekeepingTask, MaintenanceTicket
+
+
+QUALIFYING_STAY_STATUSES = ("RESERVED", "CHECKED_IN", "CHECKED_OUT")
+
+SUMMABLE_METRIC_KEYS = (
+    "room_revenue",
+    "total_revenue",
+    "fb_revenue",
+    "other_revenue",
+    "tax_collected",
+    "cash_collected",
+    "upi_collected",
+    "card_collected",
+    "arrivals_count",
+    "departures_count",
+    "occupied_rooms",
+    "active_bookings",
+    "new_guests_count",
+    "repeat_guests_count",
+    "new_guest_revenue",
+    "repeat_guest_revenue",
+    "vip_guests_count",
+    "corporate_bookings_count",
+    "total_guests_in_house",
+    "walkin_bookings",
+    "direct_bookings",
+    "whatsapp_bookings",
+    "website_bookings",
+    "cancellations_count",
+    "no_shows_count",
+    "housekeeping_completed_count",
+    "ooo_room_nights",
+    "maintenance_tickets_opened",
+    "maintenance_tickets_resolved",
+    "_scheduled_bookings",
+    "_los_nights_sum",
+    "_los_stays_count",
+    "_hk_mins_sum",
+    "_hk_timed_count",
+)
+
+
+def _empty_day_metrics() -> Dict[str, float]:
+    """Initializes zeroed raw counters and derived metric placeholders for a day/bucket."""
+    metrics: Dict[str, float] = {k: 0.0 for k in SUMMABLE_METRIC_KEYS}
+    metrics.update(
+        {
+            "occupancy_pct": 0.0,
+            "adr": 0.0,
+            "revpar": 0.0,
+            "room_nights_sold": 0.0,
+            "new_guests_pct": 0.0,
+            "repeat_guests_pct": 0.0,
+            "cancellation_rate_pct": 0.0,
+            "avg_length_of_stay": 0.0,
+            "avg_cleaning_time_mins": 0.0,
+        }
+    )
+    return metrics
+
+
+def _compute_rate_metrics(counts: Dict[str, float], total_rooms_count: int, num_days: int) -> Dict[str, float]:
+    """Computes ratio, percentage, and weighted average metrics from summed raw counters."""
+    possible_rooms = total_rooms_count * max(num_days, 1)
+    occupied = counts["occupied_rooms"]
+    room_rev = counts["room_revenue"]
+
+    occ_pct = (occupied / possible_rooms * 100.0) if possible_rooms > 0 else 0.0
+    adr = (room_rev / occupied) if occupied > 0 else 0.0
+    revpar = (room_rev / possible_rooms) if possible_rooms > 0 else 0.0
+
+    new_g = counts["new_guests_count"]
+    rep_g = counts["repeat_guests_count"]
+    total_guest_checkins = new_g + rep_g
+    new_pct = (new_g / total_guest_checkins * 100.0) if total_guest_checkins > 0 else 0.0
+    rep_pct = (rep_g / total_guest_checkins * 100.0) if total_guest_checkins > 0 else 0.0
+
+    scheduled = counts["_scheduled_bookings"]
+    cancels_total = counts["cancellations_count"] + counts["no_shows_count"]
+    cancel_rate = (cancels_total / scheduled * 100.0) if scheduled > 0 else 0.0
+
+    alos = (counts["_los_nights_sum"] / counts["_los_stays_count"]) if counts["_los_stays_count"] > 0 else 0.0
+    avg_clean = (counts["_hk_mins_sum"] / counts["_hk_timed_count"]) if counts["_hk_timed_count"] > 0 else 0.0
+
+    return {
+        "occupancy_pct": round(min(occ_pct, 100.0), 1),
+        "adr": round(adr, 2),
+        "revpar": round(revpar, 2),
+        "room_nights_sold": round(occupied, 2),
+        "new_guests_pct": round(new_pct, 1),
+        "repeat_guests_pct": round(rep_pct, 1),
+        "cancellation_rate_pct": round(min(cancel_rate, 100.0), 1),
+        "avg_length_of_stay": round(alos, 1),
+        "avg_cleaning_time_mins": round(avg_clean, 1),
+    }
 
 
 def resolve_date_range(
@@ -203,39 +296,171 @@ async def execute_custom_report(
     payments_res = await session.execute(payments_stmt)
     payments_data = payments_res.all()
 
-    # 5. Fetch Reservations in range for Occupancy, ADR, Arrivals, Departures
+    metrics_set = set(metrics)
+    need_guest_history = bool(
+        metrics_set
+        & {
+            "new_guests_count",
+            "repeat_guests_count",
+            "new_guests_pct",
+            "repeat_guests_pct",
+            "new_guest_revenue",
+            "repeat_guest_revenue",
+        }
+    )
+    need_guest_revenue = bool(metrics_set & {"new_guest_revenue", "repeat_guest_revenue"})
+    need_hk = bool(metrics_set & {"housekeeping_completed_count", "avg_cleaning_time_mins"})
+    need_maint = bool(metrics_set & {"ooo_room_nights", "maintenance_tickets_opened", "maintenance_tickets_resolved"})
+    need_res_details = bool(
+        metrics_set
+        & {
+            "new_guests_count",
+            "repeat_guests_count",
+            "new_guests_pct",
+            "repeat_guests_pct",
+            "vip_guests_count",
+            "corporate_bookings_count",
+            "total_guests_in_house",
+            "walkin_bookings",
+            "direct_bookings",
+            "whatsapp_bookings",
+            "website_bookings",
+            "cancellations_count",
+            "no_shows_count",
+            "cancellation_rate_pct",
+            "avg_length_of_stay",
+        }
+    )
+
+    # 5. Fetch Reservations in range for Occupancy, ADR, Channels, Guests & Cancellations
+    allowed_statuses = (
+        list(QUALIFYING_STAY_STATUSES) + ["CANCELLED", "NO_SHOW"]
+        if need_res_details
+        else list(QUALIFYING_STAY_STATUSES)
+    )
     res_stmt = select(Reservation).where(
         Reservation.client_id == client_id,
         Reservation.outlet_id.in_(outlet_ids),
-        Reservation.status.in_(["RESERVED", "CHECKED_IN", "CHECKED_OUT"]),
+        Reservation.status.in_(allowed_statuses),
         or_(
             and_(Reservation.check_in_date <= date_to, Reservation.check_out_date >= date_from),
             and_(Reservation.check_in_date >= date_from, Reservation.check_in_date <= date_to),
         ),
     )
+    if need_res_details:
+        res_stmt = res_stmt.options(selectinload(Reservation.guest))
     res_rows = (await session.execute(res_stmt)).scalars().all()
 
-    # Map raw data per day
+    guest_li_rows: List[Any] = []
+    if need_guest_revenue:
+        guest_li_stmt = (
+            select(
+                func.date(FolioLineItem.posted_at).label("day"),
+                FolioLineItem.total_amount,
+                Reservation.id.label("res_id"),
+                Reservation.guest_id.label("guest_id"),
+                Reservation.check_in_date.label("check_in_date"),
+            )
+            .join(GuestFolio, FolioLineItem.folio_id == GuestFolio.id)
+            .join(Reservation, GuestFolio.reservation_id == Reservation.id)
+            .where(
+                FolioLineItem.client_id == client_id,
+                FolioLineItem.outlet_id.in_(outlet_ids),
+                func.date(FolioLineItem.posted_at) >= date_from,
+                func.date(FolioLineItem.posted_at) <= date_to,
+            )
+        )
+        guest_li_rows = (await session.execute(guest_li_stmt)).all()
+
+    first_stay_by_guest: Dict[int, Tuple[date, int]] = {}
+    if need_guest_history:
+        guest_ids = {int(r.guest_id) for r in res_rows if r.guest_id is not None}
+        guest_ids.update(int(row.guest_id) for row in guest_li_rows if row.guest_id is not None)
+        if guest_ids:
+            history_stmt = select(
+                Reservation.guest_id,
+                Reservation.check_in_date,
+                Reservation.id,
+            ).where(
+                Reservation.client_id == client_id,
+                Reservation.guest_id.in_(list(guest_ids)),
+                Reservation.status.in_(list(QUALIFYING_STAY_STATUSES)),
+            )
+            for gid, cin, rid in (await session.execute(history_stmt)).all():
+                key = (cin, int(rid))
+                prev = first_stay_by_guest.get(int(gid))
+                if prev is None or key < prev:
+                    first_stay_by_guest[int(gid)] = key
+
+    hk_rows: List[Any] = []
+    if need_hk:
+        hk_stmt = select(
+            HousekeepingTask.completed_at,
+            HousekeepingTask.started_at,
+            HousekeepingTask.updated_at,
+        ).where(
+            HousekeepingTask.client_id == client_id,
+            HousekeepingTask.outlet_id.in_(outlet_ids),
+            HousekeepingTask.status.in_(["COMPLETED", "INSPECTED"]),
+            or_(
+                and_(
+                    HousekeepingTask.completed_at.is_not(None),
+                    func.date(HousekeepingTask.completed_at) >= date_from,
+                    func.date(HousekeepingTask.completed_at) <= date_to,
+                ),
+                and_(
+                    HousekeepingTask.completed_at.is_(None),
+                    func.date(HousekeepingTask.updated_at) >= date_from,
+                    func.date(HousekeepingTask.updated_at) <= date_to,
+                ),
+            ),
+        )
+        hk_rows = (await session.execute(hk_stmt)).all()
+
+    maint_rows: List[MaintenanceTicket] = []
+    if need_maint:
+        maint_stmt = select(MaintenanceTicket).where(
+            MaintenanceTicket.client_id == client_id,
+            MaintenanceTicket.outlet_id.in_(outlet_ids),
+            or_(
+                and_(
+                    func.date(MaintenanceTicket.created_at) >= date_from,
+                    func.date(MaintenanceTicket.created_at) <= date_to,
+                ),
+                and_(
+                    MaintenanceTicket.status == "RESOLVED",
+                    or_(
+                        and_(
+                            MaintenanceTicket.resolved_at.is_not(None),
+                            func.date(MaintenanceTicket.resolved_at) >= date_from,
+                            func.date(MaintenanceTicket.resolved_at) <= date_to,
+                        ),
+                        and_(
+                            MaintenanceTicket.resolved_at.is_(None),
+                            func.date(MaintenanceTicket.updated_at) >= date_from,
+                            func.date(MaintenanceTicket.updated_at) <= date_to,
+                        ),
+                    ),
+                ),
+                and_(
+                    MaintenanceTicket.is_room_ooo.is_(True),
+                    MaintenanceTicket.blocked_from_date.is_not(None),
+                    MaintenanceTicket.blocked_from_date <= date_to,
+                    or_(
+                        MaintenanceTicket.blocked_to_date.is_(None),
+                        MaintenanceTicket.blocked_to_date >= date_from,
+                    ),
+                ),
+            ),
+        )
+        maint_rows = (await session.execute(maint_stmt)).scalars().all()
+
+    # Map raw data per day across the full date range
     day_metrics: Dict[date, Dict[str, float]] = {}
-    for p in periods:
-        target_d = p.get("date") or p["start"]
-        day_metrics[target_d] = {
-            "room_revenue": 0.0,
-            "fb_revenue": 0.0,
-            "other_revenue": 0.0,
-            "total_revenue": 0.0,
-            "tax_collected": 0.0,
-            "cash_collected": 0.0,
-            "upi_collected": 0.0,
-            "card_collected": 0.0,
-            "occupied_rooms": 0.0,
-            "occupancy_pct": 0.0,
-            "adr": 0.0,
-            "revpar": 0.0,
-            "arrivals_count": 0.0,
-            "departures_count": 0.0,
-            "active_bookings": 0.0,
-        }
+    curr_d = date_from
+    while curr_d <= date_to:
+        day_metrics[curr_d] = _empty_day_metrics()
+        curr_d += timedelta(days=1)
 
     # Aggregate line items
     for row in line_items_data:
@@ -254,6 +479,19 @@ async def execute_custom_report(
             else:
                 day_metrics[d]["other_revenue"] += amt
 
+    # Aggregate guest-attributed revenue
+    for row in guest_li_rows:
+        d = row.day
+        if d in day_metrics:
+            amt = float(row.total_amount or 0.0)
+            gid = int(row.guest_id)
+            first_key = first_stay_by_guest.get(gid)
+            is_new = first_key is None or (row.check_in_date, int(row.res_id)) <= first_key
+            if is_new:
+                day_metrics[d]["new_guest_revenue"] += amt
+            else:
+                day_metrics[d]["repeat_guest_revenue"] += amt
+
     # Aggregate payments
     for row in payments_data:
         d = row.day
@@ -267,38 +505,120 @@ async def execute_custom_report(
             elif "CARD" in method:
                 day_metrics[d]["card_collected"] += amt
 
-    # Aggregate reservations (occupancy & arrivals)
+    # Aggregate reservations (occupancy, arrivals, channels, guests, cancellations)
+    channel_metric_map = {
+        "WALKIN": "walkin_bookings",
+        "DIRECT": "direct_bookings",
+        "WHATSAPP": "whatsapp_bookings",
+        "WEBSITE": "website_bookings",
+    }
+
     for r in res_rows:
-        # Check arrivals
-        if r.check_in_date in day_metrics:
-            day_metrics[r.check_in_date]["arrivals_count"] += 1.0
+        status_u = str(getattr(r, "status", "RESERVED") or "RESERVED").upper()
+        cin_d = r.check_in_date
+        if cin_d in day_metrics:
+            day_metrics[cin_d]["_scheduled_bookings"] += 1.0
+            if status_u == "CANCELLED":
+                day_metrics[cin_d]["cancellations_count"] += 1.0
+                continue
+            if status_u == "NO_SHOW":
+                day_metrics[cin_d]["no_shows_count"] += 1.0
+                continue
+        elif status_u not in QUALIFYING_STAY_STATUSES:
+            continue
+
+        if cin_d in day_metrics:
+            dm = day_metrics[cin_d]
+            dm["arrivals_count"] += 1.0
+
+            src_metric = channel_metric_map.get(str(getattr(r, "booking_source", "") or "").upper())
+            if src_metric:
+                dm[src_metric] += 1.0
+
+            nights = max((r.check_out_date - cin_d).days, 1)
+            dm["_los_nights_sum"] += float(nights)
+            dm["_los_stays_count"] += 1.0
+
+            guest_obj = getattr(r, "guest", None)
+            if guest_obj is not None:
+                vip_val = str(getattr(guest_obj, "vip_status", "STANDARD") or "STANDARD").upper()
+                if vip_val != "STANDARD":
+                    dm["vip_guests_count"] += 1.0
+                if (getattr(guest_obj, "gst_number", None) or "").strip() or (
+                    getattr(guest_obj, "company_name", None) or ""
+                ).strip():
+                    dm["corporate_bookings_count"] += 1.0
+
+            if need_guest_history and getattr(r, "guest_id", None) is not None:
+                gid = int(r.guest_id)
+                first_key = first_stay_by_guest.get(gid)
+                is_new = first_key is None or (cin_d, int(r.id)) == first_key
+                if is_new:
+                    dm["new_guests_count"] += 1.0
+                else:
+                    dm["repeat_guests_count"] += 1.0
+
         # Check departures
         if r.check_out_date in day_metrics:
             day_metrics[r.check_out_date]["departures_count"] += 1.0
 
         # Occupied date range
-        start_d = max(r.check_in_date, date_from)
+        start_d = max(cin_d, date_from)
         end_d = min(r.check_out_date, date_to)
+        pax = float(int(getattr(r, "adults_count", 1) or 0) + int(getattr(r, "children_count", 0) or 0))
         curr_d = start_d
         while curr_d < end_d:
             if curr_d in day_metrics:
                 day_metrics[curr_d]["occupied_rooms"] += 1.0
                 day_metrics[curr_d]["active_bookings"] += 1.0
+                day_metrics[curr_d]["total_guests_in_house"] += pax
             curr_d += timedelta(days=1)
 
-    # Compute Occupancy %, ADR, RevPAR per day
-    for d, vals in day_metrics.items():
-        occ = (vals["occupied_rooms"] / total_rooms_count) * 100.0 if total_rooms_count > 0 else 0.0
-        vals["occupancy_pct"] = round(min(occ, 100.0), 1)
+    # Aggregate housekeeping tasks
+    for row in hk_rows:
+        done_dt = row.completed_at or row.updated_at
+        if done_dt is None:
+            continue
+        d = done_dt.date()
+        if d in day_metrics:
+            day_metrics[d]["housekeeping_completed_count"] += 1.0
+            if row.completed_at and row.started_at and row.completed_at >= row.started_at:
+                mins = (row.completed_at - row.started_at).total_seconds() / 60.0
+                day_metrics[d]["_hk_mins_sum"] += mins
+                day_metrics[d]["_hk_timed_count"] += 1.0
 
-        # Fallback room rev from reservations if folio not closed yet
-        room_rev = vals["room_revenue"]
-        occupied = vals["occupied_rooms"]
-        adr = (room_rev / occupied) if occupied > 0 else 0.0
-        revpar = (room_rev / total_rooms_count) if total_rooms_count > 0 else 0.0
+    # Aggregate maintenance tickets & OOO room-nights (deduplicated per room+day)
+    ooo_room_days = set()
+    for ticket in maint_rows:
+        opened_d = ticket.created_at.date() if ticket.created_at else None
+        if opened_d in day_metrics:
+            day_metrics[opened_d]["maintenance_tickets_opened"] += 1.0
 
-        vals["adr"] = round(adr, 2)
-        vals["revpar"] = round(revpar, 2)
+        if str(ticket.status or "").upper() == "RESOLVED":
+            res_dt = ticket.resolved_at or ticket.updated_at
+            res_d = res_dt.date() if res_dt else None
+            if res_d in day_metrics:
+                day_metrics[res_d]["maintenance_tickets_resolved"] += 1.0
+
+        if (
+            ticket.is_room_ooo
+            and ticket.blocked_from_date is not None
+            and str(ticket.status or "").upper() != "CANCELLED"
+        ):
+            ooo_end = ticket.blocked_to_date or (ticket.resolved_at.date() if ticket.resolved_at else date_to)
+            curr_ooo = max(ticket.blocked_from_date, date_from)
+            end_ooo = min(ooo_end, date_to)
+            while curr_ooo <= end_ooo:
+                if curr_ooo in day_metrics:
+                    ooo_room_days.add((int(ticket.room_id), curr_ooo))
+                curr_ooo += timedelta(days=1)
+
+    for _, ooo_d in ooo_room_days:
+        day_metrics[ooo_d]["ooo_room_nights"] += 1.0
+
+    # Compute derived rates & weighted averages per day
+    for _, vals in day_metrics.items():
+        vals.update(_compute_rate_metrics(vals, total_rooms_count, num_days=1))
 
     # 6. Format Final Result Rows according to group_by
     rows: List[Dict[str, Any]] = []
@@ -327,21 +647,7 @@ async def execute_custom_report(
                 curr_bucket_d += timedelta(days=1)
 
             num_days = max(len(bucket_days), 1)
-
-            sum_metrics = {
-                "room_revenue": 0.0,
-                "total_revenue": 0.0,
-                "fb_revenue": 0.0,
-                "other_revenue": 0.0,
-                "tax_collected": 0.0,
-                "cash_collected": 0.0,
-                "upi_collected": 0.0,
-                "card_collected": 0.0,
-                "arrivals_count": 0.0,
-                "departures_count": 0.0,
-                "occupied_rooms": 0.0,
-                "active_bookings": 0.0,
-            }
+            sum_metrics: Dict[str, float] = {k: 0.0 for k in SUMMABLE_METRIC_KEYS}
 
             for bd in bucket_days:
                 if bd in day_metrics:
@@ -349,19 +655,9 @@ async def execute_custom_report(
                     for smk in sum_metrics:
                         sum_metrics[smk] += d_val.get(smk, 0.0)
 
-            total_room_rev = sum_metrics["room_revenue"]
-            total_occ_rooms = sum_metrics["occupied_rooms"]
-            possible_rooms = total_rooms_count * num_days
-
-            occ_pct = (total_occ_rooms / possible_rooms * 100.0) if possible_rooms > 0 else 0.0
-            adr = (total_room_rev / total_occ_rooms) if total_occ_rooms > 0 else 0.0
-            revpar = (total_room_rev / possible_rooms) if possible_rooms > 0 else 0.0
-
             bucket_computed = {
                 **sum_metrics,
-                "occupancy_pct": round(min(occ_pct, 100.0), 1),
-                "adr": round(adr, 2),
-                "revpar": round(revpar, 2),
+                **_compute_rate_metrics(sum_metrics, total_rooms_count, num_days=num_days),
             }
 
             row_item: Dict[str, Any] = {
@@ -377,18 +673,17 @@ async def execute_custom_report(
 
         rows.append(row_item)
 
-    # Compute summary averages for rate metrics
+    # Round accumulated totals and compute full-period weighted rates for summary
+    for m in summary_totals:
+        summary_totals[m] = round(summary_totals[m], 2)
+
     if len(rows) > 0:
-        if "occupancy_pct" in summary_totals:
-            summary_totals["occupancy_pct"] = round(summary_totals["occupancy_pct"] / len(rows), 1)
-        if "adr" in summary_totals:
-            total_room_rev = summary_totals.get("room_revenue", 0.0)
-            total_occ = sum(r.get("occupied_rooms", 0.0) for r in rows)
-            summary_totals["adr"] = round(total_room_rev / total_occ, 2) if total_occ > 0 else 0.0
-        if "revpar" in summary_totals:
-            total_room_rev = summary_totals.get("room_revenue", 0.0)
-            days_count = max(len(rows), 1)
-            summary_totals["revpar"] = round(total_room_rev / (total_rooms_count * days_count), 2)
+        total_days = max((date_to - date_from).days + 1, 1)
+        period_counts = {k: sum(v[k] for v in day_metrics.values()) for k in SUMMABLE_METRIC_KEYS}
+        period_rates = _compute_rate_metrics(period_counts, total_rooms_count, num_days=total_days)
+        for rate_key, rate_val in period_rates.items():
+            if rate_key in summary_totals:
+                summary_totals[rate_key] = rate_val
 
     # 7. Build Recharts-ready Chart Series
     # Palette matching theme
@@ -407,6 +702,33 @@ async def execute_custom_report(
         "arrivals_count": "#3b82f6",  # Sky
         "departures_count": "#ef4444",  # Red
         "active_bookings": "#a855f7",  # Purple
+        # Guest & Loyalty
+        "new_guests_count": "#22c55e",
+        "repeat_guests_count": "#6366f1",
+        "new_guests_pct": "#10b981",
+        "repeat_guests_pct": "#8b5cf6",
+        "new_guest_revenue": "#059669",
+        "repeat_guest_revenue": "#4f46e5",
+        "vip_guests_count": "#eab308",
+        "corporate_bookings_count": "#0ea5e9",
+        "total_guests_in_house": "#06b6d4",
+        # Channels & Cancellations
+        "walkin_bookings": "#f97316",
+        "direct_bookings": "#2563eb",
+        "whatsapp_bookings": "#16a34a",
+        "website_bookings": "#9333ea",
+        "cancellations_count": "#e11d48",
+        "no_shows_count": "#dc2626",
+        "cancellation_rate_pct": "#f43f5e",
+        # Stay Behavior & Efficiency
+        "avg_length_of_stay": "#0284c7",
+        "room_nights_sold": "#7c3aed",
+        # Housekeeping & Maintenance
+        "housekeeping_completed_count": "#14b8a6",
+        "avg_cleaning_time_mins": "#f59e0b",
+        "ooo_room_nights": "#991b1b",
+        "maintenance_tickets_opened": "#ea580c",
+        "maintenance_tickets_resolved": "#15803d",
     }
 
     metric_labels = {
@@ -424,6 +746,33 @@ async def execute_custom_report(
         "arrivals_count": "Arrivals",
         "departures_count": "Departures",
         "active_bookings": "Bookings",
+        # Guest & Loyalty
+        "new_guests_count": "New Guests",
+        "repeat_guests_count": "Repeat Guests",
+        "new_guests_pct": "New Guests (%)",
+        "repeat_guests_pct": "Repeat Guests (%)",
+        "new_guest_revenue": "New Guest Revenue (₹)",
+        "repeat_guest_revenue": "Repeat Guest Revenue (₹)",
+        "vip_guests_count": "VIP Guests",
+        "corporate_bookings_count": "Corporate / GST Guests",
+        "total_guests_in_house": "Total Guests / Pax",
+        # Channels & Cancellations
+        "walkin_bookings": "Walk-In Bookings",
+        "direct_bookings": "Direct Bookings",
+        "whatsapp_bookings": "WhatsApp Bookings",
+        "website_bookings": "Website Bookings",
+        "cancellations_count": "Cancellations",
+        "no_shows_count": "No-Shows",
+        "cancellation_rate_pct": "Cancellation & No-Show Rate (%)",
+        # Stay Behavior & Efficiency
+        "avg_length_of_stay": "Avg Length of Stay (nights)",
+        "room_nights_sold": "Room Nights Sold",
+        # Housekeeping & Maintenance
+        "housekeeping_completed_count": "Rooms Cleaned",
+        "avg_cleaning_time_mins": "Avg Turnaround (mins)",
+        "ooo_room_nights": "OOO Room Nights",
+        "maintenance_tickets_opened": "Maintenance Opened",
+        "maintenance_tickets_resolved": "Maintenance Resolved",
     }
 
     chart_series = []

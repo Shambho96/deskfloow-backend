@@ -114,6 +114,8 @@ class ReservationType:
     purpose_of_visit: Optional[str] = None
     adults_count: int
     children_count: int
+    special_requests: List[str] = strawberry.field(default_factory=list)
+    reservation_notes: Optional[str] = None
     rate_per_night: float
     total_room_charges: float
     tax_amount: float
@@ -192,6 +194,29 @@ class HousekeepingBoardPayload:
     tasks: List[HousekeepingTaskType]
 
 
+@strawberry.type
+class CategoryAvailabilityType:
+    category_id: int
+    category_name: str
+    base_price: float
+    total_rooms: int
+    booked_count: int
+    available_count: int
+
+
+@strawberry.type
+class ReservationsPagePayload:
+    items: List[ReservationType]
+    total_count: int
+    page: int
+    page_size: int
+    total_pages: int
+    all_count: int
+    unassigned_count: int
+    arriving_today_count: int
+    checked_in_count: int
+
+
 # ==============================================================================
 # INPUTS
 # ==============================================================================
@@ -210,6 +235,7 @@ class CreateReservationInput:
     id_type: Optional[str] = None
     id_number: Optional[str] = None
     special_requests: Optional[List[str]] = None
+    reservation_notes: Optional[str] = None
     booking_source: Optional[BookingSourceEnum] = BookingSourceEnum.WALKIN
     adults_count: Optional[int] = 1
     children_count: Optional[int] = 0
@@ -232,3 +258,30 @@ class SettlePaymentInput:
     payment_method: PaymentMethodEnum
     transaction_ref: Optional[str] = None
     idempotency_key: Optional[str] = None
+
+
+@strawberry.input
+class UpdateReservationInput:
+    reservation_id: int
+    category_id: Optional[int] = None
+    room_id: Optional[int] = None
+    clear_room: Optional[bool] = False
+    check_in_date: Optional[str] = None  # YYYY-MM-DD
+    check_out_date: Optional[str] = None  # YYYY-MM-DD
+    guest_first_name: Optional[str] = None
+    guest_last_name: Optional[str] = None
+    guest_phone: Optional[str] = None
+    guest_email: Optional[str] = None
+    id_type: Optional[str] = None
+    id_number: Optional[str] = None
+    date_of_birth: Optional[str] = None
+    city: Optional[str] = None
+    state: Optional[str] = None
+    purpose_of_visit: Optional[str] = None
+    booking_source: Optional[BookingSourceEnum] = None
+    adults_count: Optional[int] = None
+    children_count: Optional[int] = None
+    eta: Optional[str] = None
+    rate_per_night: Optional[float] = None
+    special_requests: Optional[List[str]] = None
+    reservation_notes: Optional[str] = None

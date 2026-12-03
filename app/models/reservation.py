@@ -10,6 +10,7 @@ from sqlalchemy import (
     Integer,
     CheckConstraint,
     Index,
+    Text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from typing import Optional, List, TYPE_CHECKING
@@ -78,6 +79,7 @@ class Reservation(Base):
     adults_count: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     children_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     special_requests: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
+    reservation_notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
     rate_per_night: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
     total_room_charges: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)

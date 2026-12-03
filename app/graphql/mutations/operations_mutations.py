@@ -1,6 +1,6 @@
 import strawberry
 from datetime import datetime
-from typing import Optional
+from typing import Optional, List
 from strawberry.types import Info
 from decimal import Decimal
 
@@ -13,12 +13,15 @@ from app.services.operations_service import (
     settle_folio_payment as svc_settle_folio_payment,
     update_housekeeping_task as svc_update_housekeeping_task,
     reassign_room as svc_reassign_room,
+    update_reservation_tags_notes as svc_update_reservation_tags_notes,
+    update_reservation as svc_update_reservation,
 )
 from app.graphql.types.operations_types import (
     ReservationType,
     FolioPaymentType,
     HousekeepingTaskType,
     CreateReservationInput,
+    UpdateReservationInput,
     SettlePaymentInput,
 )
 from app.graphql.queries.operations_queries import map_reservation
@@ -45,6 +48,7 @@ class OperationsMutation:
             "id_type": input.id_type,
             "id_number": input.id_number,
             "special_requests": input.special_requests or [],
+            "reservation_notes": input.reservation_notes,
             "booking_source": input.booking_source.value if input.booking_source else "WALKIN",
             "adults_count": input.adults_count or 1,
             "children_count": input.children_count or 0,
@@ -71,8 +75,13 @@ class OperationsMutation:
             return map_reservation(res)
 
     @strawberry.mutation
-    async def check_in_guest(self, info: Info, reservation_id: int) -> ReservationType:
-        """1-Click guest check-in."""
+    async def check_in_guest(
+        self,
+        info: Info,
+        reservation_id: int,
+        room_id: Optional[int] = None,
+    ) -> ReservationType:
+        """1-Click guest check-in with optional physical room allotment if unassigned."""
         ctx = get_auth_context(info)
         async with AsyncSessionLocal() as session:
             res = await svc_check_in_guest(
@@ -81,6 +90,7 @@ class OperationsMutation:
                 outlet_id=ctx.outlet_id,
                 reservation_id=reservation_id,
                 user_id=ctx.user_id,
+                room_id=room_id,
             )
             return map_reservation(res)
 
@@ -167,5 +177,76 @@ class OperationsMutation:
                 reservation_id=reservation_id,
                 new_room_id=new_room_id,
                 user_id=ctx.user_id,
+            )
+            return map_reservation(res)
+
+    @strawberry.mutation
+    async def update_reservation_tags_notes(
+        self,
+        info: Info,
+        reservation_id: int,
+        special_requests: Optional[List[str]] = None,
+        reservation_notes: Optional[str] = None,
+    ) -> ReservationType:
+        """Updates reservation tags and front-desk notes."""
+        ctx = get_auth_context(info)
+        async with AsyncSessionLocal() as session:
+            res = await svc_update_reservation_tags_notes(
+                session,
+                client_id=ctx.client_id,
+                outlet_id=ctx.outlet_id,
+                reservation_id=reservation_id,
+                special_requests=special_requests,
+                reservation_notes=reservation_notes,
+            )
+            return map_reservation(res)
+
+    @strawberry.mutation
+    async def update_reservation(self, info: Info, input: UpdateReservationInput) -> ReservationType:
+        """Updates reservation guest details, stay dates, category, room, pricing, tags, and notes."""
+        ctx = get_auth_context(info)
+        data = {}
+        if input.category_id is not None:
+            data["category_id"] = input.category_id
+        if input.room_id is not None:
+            data["room_id"] = input.room_id
+        if input.clear_room:
+            data["clear_room"] = True
+        if input.check_in_date is not None:
+            data["check_in_date"] = datetime.strptime(input.check_in_date, "%Y-%m-%d").date()
+        if input.check_out_date is not None:
+            data["check_out_date"] = datetime.strptime(input.check_out_date, "%Y-%m-%d").date()
+        for field in (
+            "guest_first_name",
+            "guest_last_name",
+            "guest_phone",
+            "guest_email",
+            "id_type",
+            "id_number",
+            "date_of_birth",
+            "city",
+            "state",
+            "purpose_of_visit",
+            "adults_count",
+            "children_count",
+            "eta",
+            "rate_per_night",
+            "special_requests",
+            "reservation_notes",
+        ):
+            val = getattr(input, field)
+            if val is not None:
+                data[field] = val
+        if input.booking_source is not None:
+            data["booking_source"] = input.booking_source.value
+
+        async with AsyncSessionLocal() as session:
+            res = await svc_update_reservation(
+                session,
+                client_id=ctx.client_id,
+                outlet_id=ctx.outlet_id,
+                reservation_id=input.reservation_id,
+                user_id=ctx.user_id,
+                data=data,
             )
             return map_reservation(res)

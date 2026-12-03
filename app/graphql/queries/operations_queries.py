@@ -14,6 +14,9 @@ from app.services.operations_service import (
     get_operations_kanban,
     get_operations_tape_chart,
     get_housekeeping_board,
+    get_reservations_list,
+    get_reservations_page,
+    get_category_availability,
 )
 from app.graphql.types.operations_types import (
     OperationsBoardPayload,
@@ -28,6 +31,8 @@ from app.graphql.types.operations_types import (
     FolioPaymentType,
     ReservationType,
     GuestType,
+    CategoryAvailabilityType,
+    ReservationsPagePayload,
     BookingSourceEnum,
     ReservationStatusEnum,
 )
@@ -89,6 +94,10 @@ def map_reservation(res) -> ReservationType:
         purpose_of_visit=getattr(res, "purpose_of_visit", None),
         adults_count=int(res.adults_count),
         children_count=int(res.children_count),
+        special_requests=[str(t) for t in (res.special_requests or [])]
+        if isinstance(res.special_requests, list)
+        else [],
+        reservation_notes=getattr(res, "reservation_notes", None),
         rate_per_night=float(res.rate_per_night),
         total_room_charges=float(res.total_room_charges),
         tax_amount=float(res.tax_amount),
@@ -362,4 +371,89 @@ class OperationsQuery:
                 guest,
                 last_booking_source=last_booking_source,
                 special_requests=special_reqs,
+            )
+
+    @strawberry.field
+    async def operations_reservations(
+        self,
+        info: Info,
+        date_str: Optional[str] = None,
+        status_filter: Optional[str] = None,
+        booking_source: Optional[str] = None,
+        unassigned_only: bool = False,
+        limit: int = 150,
+    ) -> List[ReservationType]:
+        """Returns property reservations for the PMS Reservation List & Room Allotment view."""
+        ctx = get_auth_context(info)
+        target_date = datetime.strptime(date_str, "%Y-%m-%d").date() if date_str else None
+        async with AsyncSessionLocal() as session:
+            items = await get_reservations_list(
+                session,
+                client_id=ctx.client_id,
+                outlet_id=ctx.outlet_id,
+                target_date=target_date,
+                status_filter=status_filter,
+                booking_source=booking_source,
+                unassigned_only=unassigned_only,
+                limit=limit,
+            )
+            return [map_reservation(r) for r in items]
+
+    @strawberry.field
+    async def category_availability(
+        self,
+        info: Info,
+        check_in_date: str,
+        check_out_date: str,
+    ) -> List[CategoryAvailabilityType]:
+        """Returns live category-level available room counts for the given date range."""
+        ctx = get_auth_context(info)
+        c_in = datetime.strptime(check_in_date, "%Y-%m-%d").date()
+        c_out = datetime.strptime(check_out_date, "%Y-%m-%d").date()
+        async with AsyncSessionLocal() as session:
+            rows = await get_category_availability(
+                session,
+                client_id=ctx.client_id,
+                outlet_id=ctx.outlet_id,
+                check_in=c_in,
+                check_out=c_out,
+            )
+            return [CategoryAvailabilityType(**row) for row in rows]
+
+    @strawberry.field
+    async def operations_reservations_page(
+        self,
+        info: Info,
+        date_str: Optional[str] = None,
+        status_filter: Optional[str] = None,
+        booking_source: Optional[str] = None,
+        search: Optional[str] = None,
+        page: int = 1,
+        page_size: int = 10,
+    ) -> ReservationsPagePayload:
+        """Returns paginated property reservations plus date-scoped KPI totals."""
+        ctx = get_auth_context(info)
+        target_date = datetime.strptime(date_str, "%Y-%m-%d").date() if date_str else None
+        async with AsyncSessionLocal() as session:
+            data = await get_reservations_page(
+                session,
+                client_id=ctx.client_id,
+                outlet_id=ctx.outlet_id,
+                target_date=target_date,
+                status_filter=status_filter,
+                booking_source=booking_source,
+                search=search,
+                page=page,
+                page_size=page_size,
+            )
+            return ReservationsPagePayload(
+                items=[map_reservation(r) for r in data["items"]],
+                total_count=data["total_count"],
+                page=data["page"],
+                page_size=data["page_size"],
+                total_pages=data["total_pages"],
+                all_count=data["all_count"],
+                unassigned_count=data["unassigned_count"],
+                arriving_today_count=data["arriving_today_count"],
+                checked_in_count=data["checked_in_count"],
             )
