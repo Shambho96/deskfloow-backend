@@ -56,6 +56,20 @@ SUMMABLE_METRIC_KEYS = (
 )
 
 
+def _coerce_date(val: Any) -> Optional[date]:
+    """Normalizes database DATE/TEXT values across PostgreSQL and SQLite dialects."""
+    if isinstance(val, datetime):
+        return val.date()
+    if isinstance(val, date):
+        return val
+    if isinstance(val, str):
+        try:
+            return date.fromisoformat(val[:10])
+        except ValueError:
+            return None
+    return None
+
+
 def _empty_day_metrics() -> Dict[str, float]:
     """Initializes zeroed raw counters and derived metric placeholders for a day/bucket."""
     metrics: Dict[str, float] = {k: 0.0 for k in SUMMABLE_METRIC_KEYS}
@@ -311,6 +325,7 @@ async def execute_custom_report(
     need_guest_revenue = bool(metrics_set & {"new_guest_revenue", "repeat_guest_revenue"})
     need_hk = bool(metrics_set & {"housekeeping_completed_count", "avg_cleaning_time_mins"})
     need_maint = bool(metrics_set & {"ooo_room_nights", "maintenance_tickets_opened", "maintenance_tickets_resolved"})
+    need_guest_profile = bool(metrics_set & {"vip_guests_count", "corporate_bookings_count"})
     need_res_details = bool(
         metrics_set
         & {
@@ -347,7 +362,7 @@ async def execute_custom_report(
             and_(Reservation.check_in_date >= date_from, Reservation.check_in_date <= date_to),
         ),
     )
-    if need_res_details:
+    if need_guest_profile:
         res_stmt = res_stmt.options(selectinload(Reservation.guest))
     res_rows = (await session.execute(res_stmt)).scalars().all()
 
@@ -464,7 +479,7 @@ async def execute_custom_report(
 
     # Aggregate line items
     for row in line_items_data:
-        d = row.day
+        d = _coerce_date(row.day)
         if d in day_metrics:
             amt = float(row.total or 0.0)
             tax = float(row.tax or 0.0)
@@ -481,7 +496,7 @@ async def execute_custom_report(
 
     # Aggregate guest-attributed revenue
     for row in guest_li_rows:
-        d = row.day
+        d = _coerce_date(row.day)
         if d in day_metrics:
             amt = float(row.total_amount or 0.0)
             gid = int(row.guest_id)
@@ -494,7 +509,7 @@ async def execute_custom_report(
 
     # Aggregate payments
     for row in payments_data:
-        d = row.day
+        d = _coerce_date(row.day)
         if d in day_metrics:
             amt = float(row.total or 0.0)
             method = str(row.payment_method or "").upper()
@@ -539,15 +554,16 @@ async def execute_custom_report(
             dm["_los_nights_sum"] += float(nights)
             dm["_los_stays_count"] += 1.0
 
-            guest_obj = getattr(r, "guest", None)
-            if guest_obj is not None:
-                vip_val = str(getattr(guest_obj, "vip_status", "STANDARD") or "STANDARD").upper()
-                if vip_val != "STANDARD":
-                    dm["vip_guests_count"] += 1.0
-                if (getattr(guest_obj, "gst_number", None) or "").strip() or (
-                    getattr(guest_obj, "company_name", None) or ""
-                ).strip():
-                    dm["corporate_bookings_count"] += 1.0
+            if need_guest_profile:
+                guest_obj = getattr(r, "guest", None)
+                if guest_obj is not None:
+                    vip_val = str(getattr(guest_obj, "vip_status", "STANDARD") or "STANDARD").upper()
+                    if vip_val != "STANDARD":
+                        dm["vip_guests_count"] += 1.0
+                    if (getattr(guest_obj, "gst_number", None) or "").strip() or (
+                        getattr(guest_obj, "company_name", None) or ""
+                    ).strip():
+                        dm["corporate_bookings_count"] += 1.0
 
             if need_guest_history and getattr(r, "guest_id", None) is not None:
                 gid = int(r.guest_id)
