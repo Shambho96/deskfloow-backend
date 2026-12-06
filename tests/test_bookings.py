@@ -862,3 +862,76 @@ async def test_occupied_room_hidden_from_cleaning_and_room_board_revert_to_clean
     await call(hs.update_housekeeping_task, CLIENT_ID, OUTLET_ID, r101_tasks[0].id, "INSPECTED", MANAGER_ID)
     async with AsyncSessionLocal() as s:
         assert (await s.get(Room, R101)).status == "CLEANING"
+
+
+async def test_edit_in_house_reservation_allows_own_occupied_room():
+    res1 = await create(room_id=R101, check_in_date=today(), check_out_date=d(1), instant_check_in=True)
+    await create(room_id=R102, check_in_date=today(), check_out_date=d(1), guest_phone=GOOD_PHONE_2, instant_check_in=True)
+
+    # Extending res1 in its own room R101 must show R101 as available ("Current Room") while R102 stays occupied
+    async with AsyncSessionLocal() as s:
+        rows = {
+            r["room_id"]: r
+            for r in await bq.get_available_rooms(s, CLIENT_ID, OUTLET_ID, today(), d(4), exclude_reservation_id=res1.id)
+        }
+    assert rows[R101]["is_available"] is True
+    assert rows[R101]["is_ready"] is True
+    assert rows[R101]["reason"] == "Current Room"
+    assert rows[R102]["is_available"] is False
+
+    # Saving the extended checkout date succeeds without self-conflict
+    updated = await call(rs.update_reservation, CLIENT_ID, OUTLET_ID, res1.id, MANAGER_ID, {"check_out_date": d(4)})
+    assert updated.check_out_date == d(4)
+    assert updated.room_id == R101
+
+
+async def test_reservations_page_overstay_filter_returns_only_overstays():
+    overstay_res = await create(room_id=R101, check_in_date=today(), check_out_date=d(1), instant_check_in=True)
+    await backdate(overstay_res.id, d(-3), d(-1))
+    normal_res = await create(room_id=R102, check_in_date=today(), check_out_date=d(2), guest_phone=GOOD_PHONE_2, instant_check_in=True)
+
+    async with AsyncSessionLocal() as s:
+        page = await bq.get_reservations_page(
+            s, CLIENT_ID, OUTLET_ID, target_date=today(), status_filter="OVERSTAY"
+        )
+    assert page["overstay_count"] == 1
+    assert page["total_count"] == 1
+    assert [r.id for r in page["items"]] == [overstay_res.id]
+    assert normal_res.id not in [r.id for r in page["items"]]
+
+
+async def test_housekeeping_carries_uncleaned_rooms_to_next_days_until_cleaned():
+    res = await create(room_id=R101, check_in_date=today(), check_out_date=d(1), instant_check_in=True)
+    await check_out(res.id)
+
+    # Uncleaned room (PENDING) shows on today, tomorrow, and future days — but NOT on yesterday
+    async with AsyncSessionLocal() as s:
+        hk_prev = await bq.get_housekeeping_board(s, CLIENT_ID, OUTLET_ID, target_date=d(-1))
+        hk_today = await bq.get_housekeeping_board(s, CLIENT_ID, OUTLET_ID, target_date=today())
+        hk_next1 = await bq.get_housekeeping_board(s, CLIENT_ID, OUTLET_ID, target_date=d(1))
+        hk_next3 = await bq.get_housekeeping_board(s, CLIENT_ID, OUTLET_ID, target_date=d(3))
+    assert all(t.room_id != R101 for t in hk_prev["active_tasks"])
+    r101_tasks = [t for t in hk_today["active_tasks"] if t.room_id == R101]
+    assert len(r101_tasks) == 1
+    assert any(t.id == r101_tasks[0].id for t in hk_next1["active_tasks"])
+    assert any(t.id == r101_tasks[0].id for t in hk_next3["active_tasks"])
+    assert hk_next1["dirty_count"] >= 1
+    assert hk_next3["dirty_count"] >= 1
+
+    # Still carries forward while IN_PROGRESS
+    await call(hs.update_housekeeping_task, CLIENT_ID, OUTLET_ID, r101_tasks[0].id, "IN_PROGRESS", MANAGER_ID)
+    async with AsyncSessionLocal() as s:
+        hk_inprog_next = await bq.get_housekeeping_board(s, CLIENT_ID, OUTLET_ID, target_date=d(2))
+    assert any(t.id == r101_tasks[0].id and t.status == "IN_PROGRESS" for t in hk_inprog_next["active_tasks"])
+
+    # Once marked COMPLETED (cleaned), it disappears from next days while staying visible on today
+    await call(hs.update_housekeeping_task, CLIENT_ID, OUTLET_ID, r101_tasks[0].id, "COMPLETED", MANAGER_ID)
+    async with AsyncSessionLocal() as s:
+        hk_done_today = await bq.get_housekeeping_board(s, CLIENT_ID, OUTLET_ID, status_filter="COMPLETED", target_date=today())
+        hk_done_next1 = await bq.get_housekeeping_board(s, CLIENT_ID, OUTLET_ID, target_date=d(1))
+        hk_done_next3 = await bq.get_housekeeping_board(s, CLIENT_ID, OUTLET_ID, target_date=d(3))
+    assert any(t.id == r101_tasks[0].id for t in hk_done_today["active_tasks"])
+    assert all(t.id != r101_tasks[0].id for t in hk_done_next1["active_tasks"])
+    assert all(t.id != r101_tasks[0].id for t in hk_done_next3["active_tasks"])
+    assert hk_done_next1["dirty_count"] == 0
+    assert hk_done_next3["dirty_count"] == 0

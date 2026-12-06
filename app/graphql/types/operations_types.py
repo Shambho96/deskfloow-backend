@@ -272,6 +272,7 @@ class ReservationsPagePayload:
     unassigned_count: int
     arriving_today_count: int
     checked_in_count: int
+    overstay_count: int = 0
 
 
 # ==============================================================================

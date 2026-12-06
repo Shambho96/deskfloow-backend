@@ -517,6 +517,7 @@ class OperationsQuery:
                 unassigned_count=data["unassigned_count"],
                 arriving_today_count=data["arriving_today_count"],
                 checked_in_count=data["checked_in_count"],
+                overstay_count=data["overstay_count"],
             )
 
     @strawberry.field
