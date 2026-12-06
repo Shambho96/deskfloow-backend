@@ -15,6 +15,7 @@ from app.models.reservation import Reservation
 from app.models.room import Room
 from app.models.room_category import RoomCategory
 from app.services.loyalty_service import get_loyalty_tiers, resolve_guest_tier
+from app.services.operations.common import validate_guest_phone
 
 
 async def get_outlet_guests(
@@ -77,7 +78,7 @@ async def get_outlet_guests(
 
         paged_stmt = (
             stmt.options(
-                selectinload(Guest.reservations),
+                selectinload(Guest.reservations).selectinload(Reservation.room),
                 selectinload(Guest.folios),
             )
             .order_by(Guest.id.desc())
@@ -87,7 +88,7 @@ async def get_outlet_guests(
         all_guests = (await session.execute(paged_stmt)).scalars().all()
     else:
         stmt = stmt.options(
-            selectinload(Guest.reservations),
+            selectinload(Guest.reservations).selectinload(Reservation.room),
             selectinload(Guest.folios),
         ).order_by(Guest.id.desc())
         all_guests = (await session.execute(stmt)).scalars().all()
@@ -125,12 +126,12 @@ async def get_outlet_guests(
             sorted_stays = sorted(fulfilled_stays, key=lambda r: r.check_in_date, reverse=True)
             last_visit_date = sorted_stays[0].check_in_date.isoformat()
 
-        # Active in-house room
+        # Active in-house room (display actual room_number instead of internal DB room_id)
         active_room = None
         in_house = [r for r in outlet_res if r.status == "CHECKED_IN"]
         if in_house and in_house[0].room_id:
-            # Look up room number if populated
-            active_room = f"Room #{in_house[0].room_id}"
+            rm_num = in_house[0].room.room_number if in_house[0].room else str(in_house[0].room_id)
+            active_room = f"Room #{rm_num}"
 
         # Resolve tier dynamically against configured Settings
         resolved_tier = resolve_guest_tier(total_spend, total_stays, tiers)
@@ -465,9 +466,7 @@ async def create_crm_guest(
     """
     Creates a new guest profile or updates existing by phone within the client.
     """
-    phone = (data.get("phone") or "").strip()
-    if not phone:
-        raise ValueError("Phone number is required.")
+    phone = validate_guest_phone(data.get("phone"))
 
     # Check if guest with phone already exists under this client
     stmt = select(Guest).where(Guest.client_id == client_id, Guest.phone == phone).with_for_update()
@@ -589,8 +588,17 @@ async def update_crm_guest(
         if field in data and data[field] is not None:
             setattr(guest, field, data[field])
 
-    if "phone" in data and data["phone"]:
-        guest.phone = data["phone"].strip()
+    if "phone" in data and data["phone"] is not None:
+        new_phone = validate_guest_phone(data["phone"])
+        if new_phone != guest.phone:
+            clash = (
+                await session.execute(
+                    select(Guest.id).where(Guest.client_id == client_id, Guest.phone == new_phone, Guest.id != guest.id)
+                )
+            ).first()
+            if clash:
+                raise ValueError("Another guest profile already uses this phone number.")
+        guest.phone = new_phone
 
     if "id_verified" in data:
         guest.id_verified = bool(data["id_verified"])

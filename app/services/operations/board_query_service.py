@@ -1,17 +1,32 @@
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Tuple
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, and_, or_, not_, func, case
 from sqlalchemy.orm import selectinload
 
+from app.config import settings
 from app.models.building import Building
+from app.models.floor import Floor
 from app.models.room import Room
 from app.models.room_category import RoomCategory
 from app.models.guest import Guest
 from app.models.reservation import Reservation
-from app.models.housekeeping import HousekeepingTask
-from app.services.operations.common import ensure_target_audience_columns
+from app.models.housekeeping import HousekeepingTask, MaintenanceTicket
+from app.services.operations.common import ensure_target_audience_columns, business_today, ROOM_BLOCKED_STATUSES, money
+
+
+def _business_day_utc_bounds(target_date: date) -> Tuple[datetime, datetime]:
+    """Returns [start_utc, end_utc) for target_date in the configured property timezone."""
+    if settings.PROPERTY_TIMEZONE:
+        from zoneinfo import ZoneInfo
+
+        tz = ZoneInfo(settings.PROPERTY_TIMEZONE)
+    else:
+        tz = datetime.now().astimezone().tzinfo
+    day_start_utc = datetime.combine(target_date, time.min, tzinfo=tz).astimezone(timezone.utc)
+    day_end_utc = datetime.combine(target_date + timedelta(days=1), time.min, tzinfo=tz).astimezone(timezone.utc)
+    return day_start_utc, day_end_utc
 
 
 async def get_operations_board(
@@ -41,7 +56,7 @@ async def get_operations_board(
     b_res = await session.execute(b_query)
     buildings = b_res.scalars().all()
 
-    # 2. Fetch all rooms
+    # 2. Fetch rooms (scoped by building_id and/or floor_id when provided)
     r_query = (
         select(Room)
         .where(
@@ -52,33 +67,40 @@ async def get_operations_board(
         .options(selectinload(Room.floor), selectinload(Room.category))
         .order_by(Room.room_number)
     )
+    if building_id:
+        r_query = r_query.join(Floor, Room.floor_id == Floor.id).where(Floor.building_id == building_id)
     if floor_id:
         r_query = r_query.where(Room.floor_id == floor_id)
     r_res = await session.execute(r_query)
     rooms = r_res.scalars().all()
 
-    # 3. Fetch active reservations covering target_date
-    res_query = (
-        select(Reservation)
-        .where(
-            Reservation.client_id == client_id,
-            Reservation.outlet_id == outlet_id,
-            Reservation.status.in_(["RESERVED", "CHECKED_IN"]),
-            or_(
-                and_(
-                    Reservation.check_in_date <= target_date,
-                    Reservation.check_out_date > target_date,
+    # 3. Fetch active reservations covering target_date (skip query if no matching rooms)
+    active_reservations: List[Reservation] = []
+    if rooms:
+        res_query = (
+            select(Reservation)
+            .where(
+                Reservation.client_id == client_id,
+                Reservation.outlet_id == outlet_id,
+                Reservation.status.in_(["RESERVED", "CHECKED_IN"]),
+                or_(
+                    and_(
+                        Reservation.check_in_date <= target_date,
+                        Reservation.check_out_date > target_date,
+                    ),
+                    # In-house guests stay visible on/after their scheduled departure until checked out (BUG-13)
+                    and_(
+                        Reservation.check_in_date <= target_date,
+                        Reservation.status == "CHECKED_IN",
+                    ),
                 ),
-                and_(
-                    Reservation.check_out_date == target_date,
-                    Reservation.status == "CHECKED_IN",
-                ),
-            ),
+            )
+            .options(selectinload(Reservation.guest), selectinload(Reservation.category))
         )
-        .options(selectinload(Reservation.guest), selectinload(Reservation.category))
-    )
-    reservations_res = await session.execute(res_query)
-    active_reservations = reservations_res.scalars().all()
+        if building_id or floor_id:
+            res_query = res_query.where(Reservation.room_id.in_([rm.id for rm in rooms]))
+        reservations_res = await session.execute(res_query)
+        active_reservations = list(reservations_res.scalars().all())
 
     # Index reservations by room_id, prioritizing in-house occupants
     room_res_map: Dict[int, Reservation] = {}
@@ -100,7 +122,7 @@ async def get_operations_board(
         active_res = room_res_map.get(rm.id)
         computed_status = "AVAILABLE"
 
-        if rm.status == "MAINTENANCE":
+        if rm.status in ROOM_BLOCKED_STATUSES:
             computed_status = "OOO"
             ooo_count += 1
         elif active_res:
@@ -154,34 +176,38 @@ async def get_operations_board(
 async def get_operations_kanban(
     session: AsyncSession, client_id: int, outlet_id: int, target_date: date
 ) -> Dict[str, List[Reservation]]:
-    """Returns arrivals, in-house, departures, and settled reservations for a date."""
+    """Returns arrivals, in-house, departures, and settled reservations for a date in a single consolidated query."""
     await ensure_target_audience_columns(session)
-    # Arrivals expected today
-    arr_q = (
-        select(Reservation)
-        .where(
-            Reservation.client_id == client_id,
-            Reservation.outlet_id == outlet_id,
-            Reservation.check_in_date == target_date,
-            Reservation.status == "RESERVED",
-        )
-        .options(
-            selectinload(Reservation.guest),
-            selectinload(Reservation.room),
-            selectinload(Reservation.category),
-        )
-    )
-    arrivals = (await session.execute(arr_q)).scalars().all()
+    day_start_utc, day_end_utc = _business_day_utc_bounds(target_date)
 
-    # In-House currently checked in on target_date
-    inhouse_q = (
+    kanban_q = (
         select(Reservation)
         .where(
             Reservation.client_id == client_id,
             Reservation.outlet_id == outlet_id,
-            Reservation.status == "CHECKED_IN",
-            Reservation.check_in_date <= target_date,
-            Reservation.check_out_date >= target_date,
+            or_(
+                and_(
+                    Reservation.status == "RESERVED",
+                    Reservation.check_in_date == target_date,
+                ),
+                and_(
+                    Reservation.status == "CHECKED_IN",
+                    or_(
+                        Reservation.check_in_date <= target_date,
+                        Reservation.check_out_date <= target_date,
+                    ),
+                ),
+                and_(
+                    Reservation.status == "CHECKED_OUT",
+                    or_(
+                        Reservation.check_out_date == target_date,
+                        and_(
+                            Reservation.actual_check_out_time >= day_start_utc,
+                            Reservation.actual_check_out_time < day_end_utc,
+                        ),
+                    ),
+                ),
+            ),
         )
         .options(
             selectinload(Reservation.guest),
@@ -189,47 +215,38 @@ async def get_operations_kanban(
             selectinload(Reservation.category),
         )
     )
-    in_house = (await session.execute(inhouse_q)).scalars().all()
+    rows = (await session.execute(kanban_q)).scalars().all()
 
-    # Departures due today
-    dep_q = (
-        select(Reservation)
-        .where(
-            Reservation.client_id == client_id,
-            Reservation.outlet_id == outlet_id,
-            Reservation.check_out_date == target_date,
-            Reservation.status == "CHECKED_IN",
-        )
-        .options(
-            selectinload(Reservation.guest),
-            selectinload(Reservation.room),
-            selectinload(Reservation.category),
-        )
-    )
-    departures = (await session.execute(dep_q)).scalars().all()
+    arrivals: List[Reservation] = []
+    in_house: List[Reservation] = []
+    departures: List[Reservation] = []
+    settled: List[Reservation] = []
 
-    # Settled / Checked out today
-    settled_q = (
-        select(Reservation)
-        .where(
-            Reservation.client_id == client_id,
-            Reservation.outlet_id == outlet_id,
-            Reservation.check_out_date == target_date,
-            Reservation.status == "CHECKED_OUT",
-        )
-        .options(
-            selectinload(Reservation.guest),
-            selectinload(Reservation.room),
-            selectinload(Reservation.category),
-        )
-    )
-    settled = (await session.execute(settled_q)).scalars().all()
+    for r in rows:
+        if r.status == "RESERVED" and r.check_in_date == target_date:
+            arrivals.append(r)
+        elif r.status == "CHECKED_IN":
+            if r.check_in_date <= target_date:
+                in_house.append(r)
+            if r.check_out_date <= target_date:
+                departures.append(r)
+        elif r.status == "CHECKED_OUT":
+            if r.check_out_date == target_date:
+                settled.append(r)
+            elif r.actual_check_out_time is not None:
+                co_ts = (
+                    r.actual_check_out_time
+                    if r.actual_check_out_time.tzinfo is not None
+                    else r.actual_check_out_time.replace(tzinfo=timezone.utc)
+                )
+                if day_start_utc <= co_ts < day_end_utc:
+                    settled.append(r)
 
     return {
-        "arrivals": list(arrivals),
-        "in_house": list(in_house),
-        "departures": list(departures),
-        "settled": list(settled),
+        "arrivals": arrivals,
+        "in_house": in_house,
+        "departures": departures,
+        "settled": settled,
     }
 
 
@@ -286,44 +303,89 @@ async def get_housekeeping_board(
     client_id: int,
     outlet_id: int,
     floor_id: Optional[int] = None,
+    status_filter: Optional[str] = None,
+    target_date: Optional[date] = None,
 ) -> Dict[str, Any]:
-    """Returns rooms organized by housekeeping / turnover status and active cleaning tasks."""
-    r_query = (
-        select(Room)
+    """Returns room status counts via lightweight SQL aggregation and housekeeping tasks.
+    Strictly excludes any room with an active CHECKED_IN guest from cleaning tasks and dirty counts
+    until the guest checks out."""
+    checked_in_room_ids = (
+        select(Reservation.room_id)
+        .where(
+            Reservation.client_id == client_id,
+            Reservation.outlet_id == outlet_id,
+            Reservation.status == "CHECKED_IN",
+            Reservation.room_id.isnot(None),
+        )
+    )
+
+    effective_status = case(
+        (Room.id.in_(checked_in_room_ids), "OCCUPIED"),
+        else_=Room.status,
+    )
+    count_q = (
+        select(effective_status.label("eff_status"), func.count(Room.id))
         .where(
             Room.client_id == client_id,
             Room.outlet_id == outlet_id,
             Room.is_active == True,
         )
-        .options(selectinload(Room.floor), selectinload(Room.category))
-        .order_by(Room.room_number)
+        .group_by(effective_status)
     )
     if floor_id:
-        r_query = r_query.where(Room.floor_id == floor_id)
-    rooms = (await session.execute(r_query)).scalars().all()
+        count_q = count_q.where(Room.floor_id == floor_id)
+    status_counts = {str(st): int(cnt) for st, cnt in (await session.execute(count_q)).all()}
 
+    norm_status = (status_filter or "ALL").upper()
     tasks_q = (
         select(HousekeepingTask)
+        .join(Room, HousekeepingTask.room_id == Room.id)
         .where(
             HousekeepingTask.client_id == client_id,
             HousekeepingTask.outlet_id == outlet_id,
-            HousekeepingTask.status.in_(["PENDING", "IN_PROGRESS"]),
+            Room.is_active == True,
+            Room.status != "OCCUPIED",
+            HousekeepingTask.room_id.notin_(checked_in_room_ids),
         )
         .options(selectinload(HousekeepingTask.room))
+        .order_by(HousekeepingTask.id.desc())
     )
-    active_tasks = (await session.execute(tasks_q)).scalars().all()
+    if floor_id:
+        tasks_q = tasks_q.where(Room.floor_id == floor_id)
 
-    dirty_rooms = [r for r in rooms if r.status == "CLEANING"]
-    clean_rooms = [r for r in rooms if r.status == "AVAILABLE"]
-    occupied_rooms = [r for r in rooms if r.status == "OCCUPIED"]
-    ooo_rooms = [r for r in rooms if r.status == "MAINTENANCE"]
+    if norm_status in ("PENDING", "IN_PROGRESS", "COMPLETED", "INSPECTED"):
+        tasks_q = tasks_q.where(HousekeepingTask.status == norm_status)
+    elif target_date is None:
+        tasks_q = tasks_q.where(HousekeepingTask.status.in_(["PENDING", "IN_PROGRESS"]))
+
+    if target_date is not None:
+        day_start_utc, day_end_utc = _business_day_utc_bounds(target_date)
+        date_window = or_(
+            and_(HousekeepingTask.completed_at >= day_start_utc, HousekeepingTask.completed_at < day_end_utc),
+            and_(HousekeepingTask.started_at >= day_start_utc, HousekeepingTask.started_at < day_end_utc),
+            and_(HousekeepingTask.created_at >= day_start_utc, HousekeepingTask.created_at < day_end_utc),
+        )
+        if target_date == business_today():
+            if norm_status in ("COMPLETED", "INSPECTED"):
+                tasks_q = tasks_q.where(date_window)
+            else:
+                # Today always shows currently active PENDING/IN_PROGRESS turnover rooms + today's tasks
+                tasks_q = tasks_q.where(
+                    or_(
+                        HousekeepingTask.status.in_(["PENDING", "IN_PROGRESS"]),
+                        date_window,
+                    )
+                )
+        else:
+            tasks_q = tasks_q.where(date_window)
+
+    active_tasks = list((await session.execute(tasks_q)).scalars().all())
 
     return {
-        "rooms": rooms,
-        "dirty_rooms": dirty_rooms,
-        "clean_rooms": clean_rooms,
-        "occupied_rooms": occupied_rooms,
-        "ooo_rooms": ooo_rooms,
+        "dirty_count": status_counts.get("CLEANING", 0),
+        "clean_count": status_counts.get("AVAILABLE", 0),
+        "occupied_count": status_counts.get("OCCUPIED", 0),
+        "ooo_count": sum(status_counts.get(st, 0) for st in ROOM_BLOCKED_STATUSES),
         "active_tasks": active_tasks,
     }
 
@@ -401,7 +463,7 @@ async def get_reservations_page(
         )
 
     # Date-scoped KPI counts (single aggregate query)
-    today = date.today()
+    today = business_today()
     kpi_row = (
         await session.execute(
             select(
@@ -471,24 +533,36 @@ async def get_reservations_page(
             )
         )
 
-    total_count = (await session.execute(select(func.count(Reservation.id)).where(*filter_conditions))).scalar() or 0
+    has_extra_source = bool(booking_source and booking_source != "ALL")
+    if not has_extra_source and not clean_search and (not status_filter or status_filter == "ALL"):
+        total_count = all_count
+    elif not has_extra_source and not clean_search and status_filter == "UNASSIGNED":
+        total_count = unassigned_count
+    elif not has_extra_source and not clean_search and status_filter == "CHECKED_IN":
+        total_count = checked_in_count
+    else:
+        total_count = (await session.execute(select(func.count(Reservation.id)).where(*filter_conditions))).scalar() or 0
+
     total_pages = max(1, (total_count + safe_size - 1) // safe_size)
     clamped_page = min(safe_page, total_pages)
     offset = (clamped_page - 1) * safe_size
 
-    stmt = (
-        select(Reservation)
-        .where(*filter_conditions)
-        .options(
-            selectinload(Reservation.guest),
-            selectinload(Reservation.room),
-            selectinload(Reservation.category),
+    if total_count == 0:
+        items: List[Reservation] = []
+    else:
+        stmt = (
+            select(Reservation)
+            .where(*filter_conditions)
+            .options(
+                selectinload(Reservation.guest),
+                selectinload(Reservation.room),
+                selectinload(Reservation.category),
+            )
+            .order_by(Reservation.check_in_date.desc(), Reservation.id.desc())
+            .offset(offset)
+            .limit(safe_size)
         )
-        .order_by(Reservation.check_in_date.desc(), Reservation.id.desc())
-        .offset(offset)
-        .limit(safe_size)
-    )
-    items = list((await session.execute(stmt)).scalars().all())
+        items = list((await session.execute(stmt)).scalars().all())
 
     return {
         "items": items,
@@ -549,14 +623,25 @@ async def get_category_availability(
         )
     ).all()
 
+    room_cat = {r.id: r.category_id for r in rooms if r.status not in ROOM_BLOCKED_STATUSES}
+    blocks = (
+        await session.execute(
+            select(MaintenanceTicket.room_id, MaintenanceTicket.blocked_from_date, MaintenanceTicket.blocked_to_date).where(
+                MaintenanceTicket.outlet_id == outlet_id, _maintenance_overlap(check_in, check_out)
+            )
+        )
+    ).all()
+
     output: List[Dict[str, Any]] = []
     for cat in categories:
-        total_rooms = sum(1 for r in rooms if r.category_id == cat.id and r.status not in ("OOO", "MAINTENANCE"))
+        total_rooms = sum(1 for cid in room_cat.values() if cid == cat.id)
         cat_res = [r for r in res_rows if r.category_id == cat.id]
+        cat_blocks = [b for b in blocks if room_cat.get(b[0]) == cat.id]
         max_booked = 0
         curr = check_in
         while curr < check_out:
             booked_tonight = sum(1 for r in cat_res if r.check_in_date <= curr < r.check_out_date)
+            booked_tonight += len({b[0] for b in cat_blocks if b[1] <= curr and (b[2] is None or curr <= b[2])})
             if booked_tonight > max_booked:
                 max_booked = booked_tonight
             curr += timedelta(days=1)
@@ -569,6 +654,91 @@ async def get_category_availability(
                 "total_rooms": total_rooms,
                 "booked_count": max_booked,
                 "available_count": avail,
+            }
+        )
+    return output
+
+
+def _maintenance_overlap(check_in: date, check_out: date):
+    return and_(
+        MaintenanceTicket.is_room_ooo.is_(True),
+        MaintenanceTicket.status.notin_(["RESOLVED", "CANCELLED"]),
+        MaintenanceTicket.blocked_from_date.isnot(None),
+        MaintenanceTicket.blocked_from_date < check_out,
+        or_(MaintenanceTicket.blocked_to_date.is_(None), MaintenanceTicket.blocked_to_date >= check_in),
+    )
+
+
+async def get_available_rooms(
+    session: AsyncSession,
+    client_id: int,
+    outlet_id: int,
+    check_in: date,
+    check_out: date,
+    category_id: Optional[int] = None,
+    exclude_reservation_id: Optional[int] = None,
+) -> List[Dict[str, Any]]:
+    """Authoritative per-room availability for the FULL stay [check_in, check_out) (BUG-02 / BUG-03).
+    Read-only; the booking mutations re-validate under row locks."""
+    rooms = (
+        await session.execute(
+            select(Room)
+            .where(Room.client_id == client_id, Room.outlet_id == outlet_id, Room.is_active == True)
+            .options(selectinload(Room.category))
+            .order_by(Room.room_number)
+        )
+    ).scalars().all()
+    if category_id:
+        rooms = [r for r in rooms if r.category_id == category_id]
+    room_ids = [r.id for r in rooms]
+    conflicts: Dict[int, str] = {}
+    if room_ids:
+        stmt = select(Reservation.room_id, Reservation.reservation_code, Reservation.check_in_date, Reservation.check_out_date).where(
+            Reservation.outlet_id == outlet_id,
+            Reservation.room_id.in_(room_ids),
+            Reservation.status.in_(["RESERVED", "CHECKED_IN"]),
+            Reservation.check_in_date < check_out,
+            Reservation.check_out_date > check_in,
+        )
+        if exclude_reservation_id:
+            stmt = stmt.where(Reservation.id != exclude_reservation_id)
+        for rid, code, ci, co in (await session.execute(stmt)).all():
+            conflicts.setdefault(rid, f"Booked {ci.isoformat()} → {co.isoformat()} ({code})")
+        blocked = (
+            await session.execute(
+                select(MaintenanceTicket.room_id).where(
+                    MaintenanceTicket.room_id.in_(room_ids), _maintenance_overlap(check_in, check_out)
+                )
+            )
+        ).scalars().all()
+        for rid in blocked:
+            conflicts.setdefault(rid, "Maintenance block during stay")
+
+    starts_now = check_in <= business_today()
+    output: List[Dict[str, Any]] = []
+    for r in rooms:
+        if r.status in ROOM_BLOCKED_STATUSES:
+            reason, available = "Under maintenance", False
+        elif r.id in conflicts:
+            reason, available = conflicts[r.id], False
+        else:
+            reason, available = "Available", True
+        is_ready = r.status == "AVAILABLE"
+        if available and starts_now and not is_ready:
+            reason, available = ("Needs cleaning" if r.status == "CLEANING" else f"Room is {r.status.lower()}"), False
+        price = r.custom_price if r.custom_price is not None else (r.category.base_price if r.category else 0)
+        output.append(
+            {
+                "room_id": int(r.id),
+                "room_number": r.room_number,
+                "category_id": int(r.category_id) if r.category_id else None,
+                "category_name": r.custom_name or (r.category.name if r.category else "Custom Room"),
+                "floor_id": int(r.floor_id),
+                "room_status": r.status,
+                "effective_price": float(money(price)),
+                "is_available": available,
+                "is_ready": is_ready,
+                "reason": reason,
             }
         )
     return output

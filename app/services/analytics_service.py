@@ -79,7 +79,7 @@ async def get_dashboard_analytics(
         r_id = int(r.id)
         cat_name = r.category.name if r.category else "Standard Room"
 
-        if r_id in ooo_room_ids or r.status == "OOO":
+        if r_id in ooo_room_ids or r.status in ("OOO", "MAINTENANCE"):
             room_status = "OOO"
             ooo_rooms.append(r)
         elif r_id in in_progress_room_ids or r.status == "CLEANING":

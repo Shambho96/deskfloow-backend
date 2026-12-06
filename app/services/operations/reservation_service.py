@@ -1,8 +1,10 @@
-from datetime import datetime, date, timedelta
+from datetime import date, timedelta
 from decimal import Decimal
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any, List, Tuple
+
+from sqlalchemy import select, or_, and_, func, delete
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, or_, not_, func
 from sqlalchemy.orm import selectinload
 
 from app.models.room import Room
@@ -10,17 +12,73 @@ from app.models.room_category import RoomCategory
 from app.models.guest import Guest
 from app.models.reservation import Reservation
 from app.models.folio import GuestFolio, FolioLineItem, FolioPayment
-from app.models.housekeeping import HousekeepingTask
+from app.models.housekeeping import HousekeepingTask, MaintenanceTicket
 from app.models.audit_log import OperationalAuditLog
-from app.services.idempotency_service import (
-    check_or_lock_idempotency,
-    finalize_idempotency,
-)
+from app.services.idempotency_service import check_or_lock_idempotency, finalize_idempotency
 from app.services.operations.common import (
+    ACTIVE_STAY_STATUSES,
+    BLACKLIST_OVERRIDE_ROLES,
+    ROOM_BLOCKED_STATUSES,
+    ROOM_NOT_READY_STATUSES,
+    TERMINAL_STATUSES,
+    ZERO,
+    BookingError,
+    business_today,
+    compute_room_charges,
     generate_random_code,
-    calculate_gst_tax_rate,
-    ensure_target_audience_columns,
+    generate_unique_code,
+    money,
+    to_business_date,
+    utc_now,
+    validate_guest_phone,
 )
+
+VALID_BOOKING_SOURCES = ("WALKIN", "DIRECT", "WHATSAPP", "WEBSITE", "OTHER")
+VALID_PAYMENT_METHODS = ("CASH", "UPI_QR", "CREDIT_CARD", "DEBIT_CARD", "BANK_TRANSFER")
+CANCELLATION_ROLES = ("OWNER", "MANAGER")
+
+
+# =============================================================================
+# Availability primitives (lock order: Reservation -> RoomCategory -> Room(s by id))
+# =============================================================================
+
+
+def _overlaps(check_in: date, check_out: date):
+    """Half-open [check_in, check_out) overlap against Reservation rows."""
+    return and_(Reservation.check_in_date < check_out, Reservation.check_out_date > check_in)
+
+
+def _maintenance_overlap(check_in: date, check_out: date):
+    """Active out-of-order maintenance tickets whose inclusive block dates touch a night in [check_in, check_out)."""
+    return and_(
+        MaintenanceTicket.is_room_ooo.is_(True),
+        MaintenanceTicket.status.notin_(["RESOLVED", "CANCELLED"]),
+        MaintenanceTicket.blocked_from_date.isnot(None),
+        MaintenanceTicket.blocked_from_date < check_out,
+        or_(MaintenanceTicket.blocked_to_date.is_(None), MaintenanceTicket.blocked_to_date >= check_in),
+    )
+
+
+def _assert_room_ready(room: Room) -> None:
+    if room.status in ROOM_NOT_READY_STATUSES:
+        label = "under maintenance" if room.status in ROOM_BLOCKED_STATUSES else room.status.lower()
+        raise BookingError(f"Room #{room.room_number} is {label} and cannot receive a guest right now.", "ROOM_NOT_READY")
+
+
+async def _lock_rooms(session: AsyncSession, outlet_id: int, room_ids: List[int]) -> Dict[int, Room]:
+    ids = sorted({int(r) for r in room_ids if r})
+    if not ids:
+        return {}
+    rows = (
+        await session.execute(
+            select(Room)
+            .where(Room.id.in_(ids), Room.outlet_id == outlet_id)
+            .order_by(Room.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalars().all()
+    return {r.id: r for r in rows}
 
 
 async def validate_room_availability(
@@ -30,35 +88,68 @@ async def validate_room_availability(
     check_in: date,
     check_out: date,
     exclude_reservation_id: Optional[int] = None,
+    locked_room: Optional[Room] = None,
 ) -> bool:
-    """Locks target Room row to prevent phantom-read double-booking and checks overlapping stays."""
-    room_stmt = (
-        select(Room).where(Room.id == room_id, Room.outlet_id == outlet_id, Room.is_active == True).with_for_update()
-    )
-    room = (await session.execute(room_stmt)).scalars().first()
+    """Locks the room (unless already locked), rejects blocked rooms / maintenance windows, and returns False on overlap."""
+    if locked_room is not None and locked_room.id == room_id and locked_room.outlet_id == outlet_id and locked_room.is_active:
+        room = locked_room
+    else:
+        room = (
+            await session.execute(
+                select(Room)
+                .where(Room.id == room_id, Room.outlet_id == outlet_id, Room.is_active == True)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        ).scalars().first()
     if not room:
-        raise ValueError("Selected room does not belong to this property or is inactive.")
-    if room.status in ("OOO", "MAINTENANCE"):
-        raise ValueError(f"Room #{room.room_number} is currently under maintenance.")
+        raise BookingError("Selected room does not belong to this property or is inactive.", "ROOM_NOT_FOUND")
+    if room.status in ROOM_BLOCKED_STATUSES:
+        raise BookingError(f"Room #{room.room_number} is currently under maintenance.", "ROOM_MAINTENANCE")
+
+    blocked = (
+        await session.execute(
+            select(MaintenanceTicket.id).where(
+                MaintenanceTicket.room_id == room_id, _maintenance_overlap(check_in, check_out)
+            ).limit(1)
+        )
+    ).first()
+    if blocked:
+        raise BookingError(f"Room #{room.room_number} is blocked for maintenance during these dates.", "ROOM_MAINTENANCE")
 
     stmt = select(Reservation.id).where(
         Reservation.outlet_id == outlet_id,
         Reservation.room_id == room_id,
-        Reservation.status.in_(["RESERVED", "CHECKED_IN"]),
-        not_(
-            or_(
-                Reservation.check_out_date <= check_in,
-                Reservation.check_in_date >= check_out,
-            )
-        ),
+        Reservation.status.in_(ACTIVE_STAY_STATUSES),
+        _overlaps(check_in, check_out),
     )
     if exclude_reservation_id:
         stmt = stmt.where(Reservation.id != exclude_reservation_id)
-
-    stmt = stmt.with_for_update()
-    result = await session.execute(stmt)
-    conflict = result.scalars().first()
+    conflict = (await session.execute(stmt.with_for_update())).scalars().first()
     return conflict is None
+
+
+async def _blocked_rooms_by_night(
+    session: AsyncSession, outlet_id: int, category_id: int, check_in: date, check_out: date
+) -> List[Tuple[int, date, Optional[date]]]:
+    rows = (
+        await session.execute(
+            select(MaintenanceTicket.room_id, MaintenanceTicket.blocked_from_date, MaintenanceTicket.blocked_to_date)
+            .join(Room, Room.id == MaintenanceTicket.room_id)
+            .where(
+                MaintenanceTicket.outlet_id == outlet_id,
+                Room.category_id == category_id,
+                Room.is_active == True,
+                Room.status.notin_(ROOM_BLOCKED_STATUSES),
+                _maintenance_overlap(check_in, check_out),
+            )
+        )
+    ).all()
+    return [(r[0], r[1], r[2]) for r in rows]
+
+
+def _count_blocked(blocks: List[Tuple[int, date, Optional[date]]], night: date) -> int:
+    return len({rid for rid, frm, to in blocks if frm <= night and (to is None or night <= to)})
 
 
 async def validate_category_availability(
@@ -69,75 +160,354 @@ async def validate_category_availability(
     check_out: date,
     exclude_reservation_id: Optional[int] = None,
 ) -> int:
-    """
-    Locks the RoomCategory row and verifies at least 1 room in the category is available
-    for every night in [check_in, check_out). Returns minimum available room count across nights.
-    """
-    cat_stmt = (
-        select(RoomCategory)
-        .where(RoomCategory.id == category_id, RoomCategory.outlet_id == outlet_id)
-        .with_for_update()
-    )
-    cat_res = await session.execute(cat_stmt)
-    category = cat_res.scalars().first()
+    """Locks the category row and verifies >= 1 sellable room for every night of [check_in, check_out)."""
+    category = (
+        await session.execute(
+            select(RoomCategory).where(RoomCategory.id == category_id, RoomCategory.outlet_id == outlet_id).with_for_update()
+        )
+    ).scalars().first()
     if not category:
-        raise ValueError(f"Room category #{category_id} not found.")
+        raise BookingError(f"Room category #{category_id} not found.", "CATEGORY_NOT_FOUND")
 
-    rooms_stmt = select(func.count(Room.id)).where(
-        Room.outlet_id == outlet_id,
-        Room.category_id == category_id,
-        Room.is_active == True,
-        Room.status.notin_(["OOO", "MAINTENANCE"]),
+    total_rooms = int(
+        (
+            await session.execute(
+                select(func.count(Room.id)).where(
+                    Room.outlet_id == outlet_id,
+                    Room.category_id == category_id,
+                    Room.is_active == True,
+                    Room.status.notin_(ROOM_BLOCKED_STATUSES),
+                )
+            )
+        ).scalar()
+        or 0
     )
-    total_rooms = int((await session.execute(rooms_stmt)).scalar() or 0)
     if total_rooms <= 0:
-        raise ValueError(f"No active rooms configured in {category.name}.")
+        raise BookingError(f"No active rooms configured in {category.name}.", "CATEGORY_SOLD_OUT")
 
     res_stmt = select(Reservation.check_in_date, Reservation.check_out_date).where(
         Reservation.outlet_id == outlet_id,
         Reservation.category_id == category_id,
-        Reservation.status.in_(["RESERVED", "CHECKED_IN"]),
-        not_(
-            or_(
-                Reservation.check_out_date <= check_in,
-                Reservation.check_in_date >= check_out,
-            )
-        ),
+        Reservation.status.in_(ACTIVE_STAY_STATUSES),
+        _overlaps(check_in, check_out),
     )
     if exclude_reservation_id:
         res_stmt = res_stmt.where(Reservation.id != exclude_reservation_id)
     overlapping = (await session.execute(res_stmt)).all()
+    blocks = await _blocked_rooms_by_night(session, outlet_id, category_id, check_in, check_out)
 
     min_available = total_rooms
     curr = check_in
     while curr < check_out:
-        booked_tonight = sum(1 for r in overlapping if r.check_in_date <= curr < r.check_out_date)
-        avail = total_rooms - booked_tonight
+        booked = sum(1 for r in overlapping if r.check_in_date <= curr < r.check_out_date)
+        avail = total_rooms - booked - _count_blocked(blocks, curr)
         if avail <= 0:
-            raise ValueError(f"All {total_rooms} {category.name} rooms are booked on {curr.isoformat()}.")
-        if avail < min_available:
-            min_available = avail
+            raise BookingError(f"All {total_rooms} {category.name} rooms are booked on {curr.isoformat()}.", "CATEGORY_SOLD_OUT")
+        min_available = min(min_available, avail)
         curr += timedelta(days=1)
-
     return min_available
 
 
+# =============================================================================
+# Loading helpers
+# =============================================================================
+
+
 async def get_reservation_with_relations(session: AsyncSession, res_id: int) -> Reservation:
-    """Eager loads reservation along with guest, room, and category for Strawberry GraphQL serialization."""
+    """Eager loads guest, room and category (fresh from DB) for GraphQL serialization."""
     stmt = (
         select(Reservation)
         .where(Reservation.id == res_id)
-        .options(
-            selectinload(Reservation.guest),
-            selectinload(Reservation.room),
-            selectinload(Reservation.category),
+        .options(selectinload(Reservation.guest), selectinload(Reservation.room), selectinload(Reservation.category))
+        .execution_options(populate_existing=True)
+    )
+    res = (await session.execute(stmt)).scalars().first()
+    if not res:
+        raise BookingError(f"Reservation ID {res_id} not found.", "RESERVATION_NOT_FOUND")
+    return res
+
+
+async def _load_for_update(
+    session: AsyncSession,
+    client_id: int,
+    outlet_id: int,
+    reservation_id: int,
+    load_folios: bool = True,
+) -> Reservation:
+    opts = [
+        selectinload(Reservation.guest),
+        selectinload(Reservation.room),
+        selectinload(Reservation.category),
+    ]
+    if load_folios:
+        opts.extend(
+            [
+                selectinload(Reservation.folios).selectinload(GuestFolio.line_items),
+                selectinload(Reservation.folios).selectinload(GuestFolio.payments),
+            ]
+        )
+    stmt = (
+        select(Reservation)
+        .where(Reservation.id == reservation_id)
+        .options(*opts)
+        .with_for_update(of=Reservation)
+        .execution_options(populate_existing=True)
+    )
+    res = (await session.execute(stmt)).scalars().first()
+    if not res or res.client_id != client_id or res.outlet_id != outlet_id:
+        raise BookingError("Reservation not found.", "RESERVATION_NOT_FOUND")
+    return res
+
+
+def _primary_folio(res: Reservation) -> Optional[GuestFolio]:
+    folios = sorted(res.folios or [], key=lambda f: f.id)
+    return folios[0] if folios else None
+
+
+def default_rate(room: Optional[Room], category: RoomCategory) -> Decimal:
+    """Room.custom_price overrides the category base price (BUG-08)."""
+    if room is not None and room.custom_price is not None:
+        return money(room.custom_price)
+    return money(category.base_price)
+
+
+def _snapshot(res: Reservation) -> Dict[str, Any]:
+    return {
+        "status": res.status,
+        "guest_id": res.guest_id,
+        "room_id": res.room_id,
+        "category_id": res.category_id,
+        "check_in": str(res.check_in_date),
+        "check_out": str(res.check_out_date),
+        "adults": res.adults_count,
+        "children": res.children_count,
+        "rate_per_night": float(res.rate_per_night),
+        "total_room_charges": float(res.total_room_charges),
+        "tax_amount": float(res.tax_amount),
+        "grand_total": float(res.grand_total),
+        "paid_amount": float(res.paid_amount),
+    }
+
+
+def _audit(session, client_id, outlet_id, user_id, action, res_id, old=None, new=None, notes=None, entity_type="RESERVATION"):
+    session.add(
+        OperationalAuditLog(
+            client_id=client_id,
+            outlet_id=outlet_id,
+            action=action,
+            entity_type=entity_type,
+            entity_id=res_id,
+            old_state=old,
+            new_state=new,
+            notes=notes,
+            performed_by_user_id=user_id,
         )
     )
-    result = await session.execute(stmt)
-    res = result.scalars().first()
-    if not res:
-        raise ValueError(f"Reservation ID {res_id} not found.")
-    return res
+
+
+def refund_due(folio: Optional[GuestFolio]) -> Decimal:
+    if not folio:
+        return ZERO
+    return max(ZERO, money(folio.paid_amount) - money(folio.grand_total))
+
+
+def _apply_room_pricing(res: Reservation, folio: Optional[GuestFolio], rate: Decimal, nights: int) -> None:
+    """Single authoritative tariff + folio recomputation. Never hides an overpayment (refund due is derived)."""
+    total, tax_rate, tax, grand = compute_room_charges(rate, nights)
+    res.rate_per_night = money(rate)
+    res.total_room_charges = total
+    res.tax_amount = tax
+    res.grand_total = grand
+    if not folio or folio.status not in ("OPEN", "SETTLED"):
+        return
+    room_item = next((li for li in folio.line_items if li.charge_category == "ROOM_CHARGE"), None)
+    if room_item:
+        room_item.description = f"Room Tariff ({nights} night{'s' if nights != 1 else ''} @ ₹{money(rate)}/nt)"
+        room_item.unit_price = money(rate)
+        room_item.quantity = nights
+        room_item.tax_rate = tax_rate
+        room_item.tax_amount = tax
+        room_item.total_amount = grand
+    others = [li for li in folio.line_items if li.charge_category != "ROOM_CHARGE"]
+    folio.subtotal = money(total + sum((money(li.unit_price) * li.quantity for li in others), ZERO))
+    folio.tax_total = money(tax + sum((money(li.tax_amount) for li in others), ZERO))
+    folio.grand_total = max(ZERO, money(folio.subtotal + folio.tax_total - money(folio.discount_amount or 0)))
+    _refresh_folio_status(folio)
+
+
+def _refresh_folio_status(folio: GuestFolio, user_id: Optional[int] = None) -> None:
+    folio.balance_due = max(ZERO, money(folio.grand_total) - money(folio.paid_amount))
+    if folio.status not in ("OPEN", "SETTLED"):
+        return
+    if folio.balance_due == ZERO and money(folio.paid_amount) == money(folio.grand_total):
+        if folio.status != "SETTLED":
+            folio.status = "SETTLED"
+            folio.closed_at = utc_now()
+            folio.closed_by_user_id = user_id
+    else:
+        # Outstanding balance OR refund due to guest (handled outside the PMS) keeps the folio open.
+        folio.status = "OPEN"
+        folio.closed_at = None
+        folio.closed_by_user_id = None
+
+
+def _validate_occupancy(category: RoomCategory, adults: int, children: int) -> None:
+    if adults is None or int(adults) < 1:
+        raise BookingError("At least one adult is required.", "INVALID_GUEST_COUNT")
+    if children is None or int(children) < 0:
+        raise BookingError("Children count cannot be negative.", "INVALID_GUEST_COUNT")
+    if int(adults) > int(category.max_adults) or int(children) > int(category.max_children):
+        raise BookingError(
+            f"{category.name} allows at most {category.max_adults} adult(s) and {category.max_children} child(ren).",
+            "OCCUPANCY_EXCEEDED",
+        )
+
+
+def _enforce_blacklist(guest: Guest, actor_role: Optional[str], override_reason: Optional[str]) -> bool:
+    """Returns True when an authorized override is applied; raises otherwise for blacklisted guests."""
+    if not guest or not guest.is_blacklisted:
+        return False
+    reason = (override_reason or "").strip()
+    if (actor_role or "").upper() not in BLACKLIST_OVERRIDE_ROLES:
+        raise BookingError("This guest is blacklisted. You are not authorized to override the blacklist.", "BLACKLIST_OVERRIDE_FORBIDDEN")
+    if not reason:
+        detail = f" Reason on file: {guest.blacklist_reason}." if guest.blacklist_reason else ""
+        raise BookingError(
+            f"This guest is blacklisted.{detail} Provide an override reason to continue.", "GUEST_BLACKLISTED"
+        )
+    return True
+
+
+def _parse_dob(raw: Any) -> Optional[date]:
+    from datetime import datetime as _dt
+
+    if not raw or not str(raw).strip():
+        return None
+    try:
+        return _dt.strptime(str(raw).strip(), "%Y-%m-%d").date()
+    except ValueError:
+        raise BookingError("Date of birth must be in YYYY-MM-DD format.", "INVALID_DATE")
+
+
+async def _get_or_create_guest(session: AsyncSession, client_id: int, outlet_id: int, phone: str, data: Dict[str, Any]) -> Guest:
+    guest = (await session.execute(select(Guest).where(Guest.client_id == client_id, Guest.phone == phone))).scalars().first()
+    dob = _parse_dob(data.get("date_of_birth"))
+    city = (data.get("city") or "").strip() or None
+    state = (data.get("state") or "").strip() or None
+    purpose = (data.get("purpose_of_visit") or "").strip().upper() or None
+    if guest is None:
+        first = (data.get("guest_first_name") or "").strip()
+        if not first:
+            raise BookingError("Guest first name is required.", "GUEST_NAME_REQUIRED")
+        guest = Guest(
+            client_id=client_id,
+            outlet_id=outlet_id,
+            first_name=first,
+            last_name=(data.get("guest_last_name") or "").strip() or "-",
+            phone=phone,
+            email=(data.get("guest_email") or "").strip() or None,
+            id_type=data.get("id_type"),
+            id_number=data.get("id_number"),
+            tags=list(data.get("special_requests") or []),
+            date_of_birth=dob,
+            city=city,
+            state=state,
+            purpose_of_visit=purpose,
+        )
+        try:
+            async with session.begin_nested():
+                session.add(guest)
+                await session.flush()
+        except IntegrityError:
+            guest = (
+                await session.execute(select(Guest).where(Guest.client_id == client_id, Guest.phone == phone))
+            ).scalars().first()
+            if guest is None:
+                raise
+        return guest
+    if not guest.outlet_id:
+        guest.outlet_id = outlet_id
+    if data.get("id_type"):
+        guest.id_type = data["id_type"]
+    if data.get("id_number"):
+        guest.id_number = data["id_number"]
+    if dob:
+        guest.date_of_birth = dob
+    if city:
+        guest.city = city
+    if state:
+        guest.state = state
+    if purpose:
+        guest.purpose_of_visit = purpose
+    if data.get("special_requests"):
+        tags = list(guest.tags or [])
+        for req in data["special_requests"]:
+            if req not in tags:
+                tags.append(str(req))
+        guest.tags = tags
+    return guest
+
+
+async def _pick_ready_room(session, outlet_id, category_id, check_in, check_out) -> Optional[Room]:
+    # Pre-filter out rooms with overlapping stays or maintenance blocks in SQL to avoid N+1 locking loops
+    busy_room_ids = (
+        select(Reservation.room_id)
+        .where(
+            Reservation.outlet_id == outlet_id,
+            Reservation.room_id.isnot(None),
+            Reservation.status.in_(ACTIVE_STAY_STATUSES),
+            _overlaps(check_in, check_out),
+        )
+    )
+    blocked_room_ids = (
+        select(MaintenanceTicket.room_id)
+        .where(
+            MaintenanceTicket.outlet_id == outlet_id,
+            _maintenance_overlap(check_in, check_out),
+        )
+    )
+    candidates = (
+        await session.execute(
+            select(Room.id)
+            .where(
+                Room.outlet_id == outlet_id,
+                Room.category_id == category_id,
+                Room.is_active == True,
+                Room.status == "AVAILABLE",
+                Room.id.notin_(busy_room_ids),
+                Room.id.notin_(blocked_room_ids),
+            )
+            .order_by(Room.room_number)
+        )
+    ).scalars().all()
+    for rid in candidates:
+        try:
+            if await validate_room_availability(session, outlet_id, rid, check_in, check_out):
+                room = await session.get(Room, rid)
+                if room and room.status not in ROOM_NOT_READY_STATUSES:
+                    return room
+        except BookingError:
+            continue
+    return None
+
+
+def _housekeeping_task(client_id, outlet_id, room_id, notes, priority="NORMAL") -> HousekeepingTask:
+    return HousekeepingTask(
+        client_id=client_id,
+        outlet_id=outlet_id,
+        room_id=room_id,
+        task_type="DEPARTURE_CLEAN",
+        priority=priority,
+        status="PENDING",
+        room_status_before="DIRTY",
+        room_status_after="CLEAN",
+        notes=notes,
+    )
+
+
+# =============================================================================
+# Create
+# =============================================================================
 
 
 async def create_reservation(
@@ -146,254 +516,207 @@ async def create_reservation(
     outlet_id: int,
     user_id: Optional[int],
     data: Dict[str, Any],
+    actor_role: Optional[str] = None,
 ) -> Reservation:
-    """
-    Creates a new reservation with double-booking lock, automatic guest profile,
-    open folio initialization, and optional advance payment.
-    """
-    await ensure_target_audience_columns(session)
-
+    """Creates ONE reservation for ONE room/category with guest upsert, folio, optional advance payment and
+    optional atomic instant check-in, all inside a single transaction."""
     idempotency_key = data.get("idempotency_key")
-    saved_response, is_new = await check_or_lock_idempotency(
-        session, client_id, outlet_id, idempotency_key, "createReservation", data
-    )
-    if not is_new and saved_response is not None:
-        res_id = saved_response.get("reservation_id")
-        existing = await session.get(
-            Reservation,
-            res_id,
-            options=[selectinload(Reservation.guest), selectinload(Reservation.room)],
-        )
-        if existing:
-            return existing
+    saved, is_new = await check_or_lock_idempotency(session, client_id, outlet_id, idempotency_key, "createReservation", data)
+    if not is_new and saved is not None and saved.get("reservation_id"):
+        return await get_reservation_with_relations(session, int(saved["reservation_id"]))
 
-    check_in = data["check_in_date"]
-    check_out = data["check_out_date"]
+    check_in: date = data["check_in_date"]
+    check_out: date = data["check_out_date"]
     if check_out <= check_in:
-        raise ValueError("Check-out date must be after check-in date.")
+        raise BookingError("Check-out date must be after check-in date.", "INVALID_DATES")
 
-    category_id = data["category_id"]
+    phone = validate_guest_phone(data.get("guest_phone"))
+    if not (data.get("guest_first_name") or "").strip():
+        raise BookingError("Guest first name is required.", "GUEST_NAME_REQUIRED")
+
+    booking_source = str(data.get("booking_source") or "WALKIN").upper()
+    if booking_source not in VALID_BOOKING_SOURCES:
+        raise BookingError(f"Unsupported booking source {booking_source}.", "INVALID_SOURCE")
+    payment_method = str(data.get("payment_method") or "CASH").upper()
+    if payment_method not in VALID_PAYMENT_METHODS:
+        raise BookingError(f"Unsupported payment method {payment_method}.", "INVALID_PAYMENT_METHOD")
+
+    category_id = int(data["category_id"])
+    # Lock order: category -> room
     await validate_category_availability(session, outlet_id, category_id, check_in, check_out)
+    category = await session.get(RoomCategory, category_id)
+    adults = int(data.get("adults_count") if data.get("adults_count") is not None else 1)
+    children = int(data.get("children_count") if data.get("children_count") is not None else 0)
+    _validate_occupancy(category, adults, children)
 
+    instant = bool(data.get("instant_check_in"))
+    room: Optional[Room] = None
     room_id = data.get("room_id")
     if room_id:
-        is_avail = await validate_room_availability(session, outlet_id, room_id, check_in, check_out)
-        if not is_avail:
-            raise ValueError(f"Room is already reserved for the selected stay dates ({check_in} to {check_out}).")
-        room_obj = await session.get(Room, room_id)
-        if room_obj and room_obj.category_id and room_obj.category_id != category_id:
-            raise ValueError("Selected room does not belong to the selected room category.")
+        if not await validate_room_availability(session, outlet_id, int(room_id), check_in, check_out):
+            raise BookingError(f"Room is already reserved for the selected stay dates ({check_in} to {check_out}).", "ROOM_UNAVAILABLE")
+        room = await session.get(Room, int(room_id))
+        if room.category_id and room.category_id != category_id:
+            raise BookingError("Selected room does not belong to the selected room category.", "ROOM_CATEGORY_MISMATCH")
+        if instant or check_in <= business_today():
+            _assert_room_ready(room)
+    elif instant:
+        room = await _pick_ready_room(session, outlet_id, category_id, check_in, check_out)
+        if room is None:
+            raise BookingError(f"No clean, available {category.name} room is ready for check-in.", "NO_READY_ROOM")
 
-    # Target audience & origin metadata
-    dob_val = None
-    if data.get("date_of_birth"):
-        try:
-            dob_val = datetime.strptime(str(data["date_of_birth"]).strip(), "%Y-%m-%d").date()
-        except Exception:
-            dob_val = None
-    city_val = (data.get("city") or "").strip() or None
-    state_val = (data.get("state") or "").strip() or None
-    purpose_val = (data.get("purpose_of_visit") or "").strip().upper() or None
+    guest = await _get_or_create_guest(session, client_id, outlet_id, phone, data)
+    blacklist_overridden = _enforce_blacklist(guest, actor_role, data.get("blacklist_override_reason"))
 
-    # 1. Get or create guest
-    guest_id = data.get("guest_id")
-    if not guest_id:
-        phone = (data.get("guest_phone") or "").strip()
-        first_name = (data.get("guest_first_name") or "").strip() or "Guest"
-        last_name = (data.get("guest_last_name") or "").strip() or "-"
-        raw_email = (data.get("guest_email") or "").strip()
-        email = raw_email if raw_email else None
-
-        g_stmt = select(Guest).where(Guest.client_id == client_id, Guest.phone == phone)
-        g_res = await session.execute(g_stmt)
-        guest = g_res.scalars().first()
-
-        if not guest:
-            guest = Guest(
-                client_id=client_id,
-                outlet_id=outlet_id,
-                first_name=first_name,
-                last_name=last_name,
-                phone=phone,
-                email=email,
-                id_type=data.get("id_type"),
-                id_number=data.get("id_number"),
-                tags=data.get("special_requests") or [],
-                date_of_birth=dob_val,
-                city=city_val,
-                state=state_val,
-                purpose_of_visit=purpose_val,
-            )
-            session.add(guest)
-            await session.flush()
-        else:
-            if not guest.outlet_id:
-                guest.outlet_id = outlet_id
-            if data.get("id_type"):
-                guest.id_type = data["id_type"]
-            if data.get("id_number"):
-                guest.id_number = data["id_number"]
-            if dob_val:
-                guest.date_of_birth = dob_val
-            if city_val:
-                guest.city = city_val
-            if state_val:
-                guest.state = state_val
-            if purpose_val:
-                guest.purpose_of_visit = purpose_val
-            if data.get("special_requests"):
-                existing_tags = list(guest.tags or [])
-                for req in data["special_requests"]:
-                    if req not in existing_tags:
-                        existing_tags.append(str(req))
-                guest.tags = existing_tags
-            await session.flush()
-        guest_id = guest.id
-    else:
-        guest = await session.get(Guest, guest_id)
-        if not guest or guest.client_id != client_id:
-            raise ValueError(f"Guest ID {guest_id} not found.")
-
-    # 2. Rate & Tax calculation
-    category_id = data["category_id"]
     raw_rate = data.get("rate_per_night")
-    if raw_rate is None:
-        cat_obj = await session.get(RoomCategory, category_id)
-        rate_per_night = Decimal(str(cat_obj.base_price)) if cat_obj else Decimal("1500.00")
-    else:
-        rate_per_night = Decimal(str(raw_rate))
-    if rate_per_night < Decimal("0.00"):
-        raise ValueError("Room rate per night cannot be negative.")
-    advance_val = Decimal(str(data.get("advance_payment") or "0.00"))
-    if advance_val < Decimal("0.00"):
-        raise ValueError("Advance payment cannot be negative.")
-    nights = max(1, (check_out - check_in).days)
-    total_room_charges = rate_per_night * nights
-    tax_rate = calculate_gst_tax_rate(rate_per_night)
-    tax_amount = round(total_room_charges * (tax_rate / Decimal("100.00")), 2)
-    grand_total = total_room_charges + tax_amount
+    rate = money(raw_rate) if raw_rate is not None else default_rate(room, category)
+    if rate < ZERO:
+        raise BookingError("Room rate per night cannot be negative.", "INVALID_RATE")
+    nights = (check_out - check_in).days
+    total, tax_rate, tax, grand = compute_room_charges(rate, nights)
 
-    # 3. Direct booking source: WALKIN, DIRECT, WHATSAPP, WEBSITE, OTHER
-    booking_source = data.get("booking_source", "WALKIN").upper()
-    if booking_source not in ["WALKIN", "DIRECT", "WHATSAPP", "WEBSITE", "OTHER"]:
-        booking_source = "WALKIN"
+    advance = money(data.get("advance_payment") or 0)
+    if advance < ZERO:
+        raise BookingError("Advance payment cannot be negative.", "INVALID_AMOUNT")
+    if advance > grand:
+        raise BookingError(f"Advance payment (₹{advance}) cannot exceed the booking total (₹{grand}).", "OVERPAYMENT")
 
-    # 4. Insert Reservation
-    reservation_code = generate_random_code("RES")
     res = Reservation(
-        reservation_code=reservation_code,
+        reservation_code=await generate_unique_code(
+            session, Reservation.reservation_code, Reservation.outlet_id, outlet_id, "RES"
+        ),
         client_id=client_id,
         outlet_id=outlet_id,
-        guest_id=guest_id,
-        room_id=room_id,
+        guest_id=guest.id,
+        room_id=room.id if room else None,
         category_id=category_id,
         check_in_date=check_in,
         check_out_date=check_out,
-        eta=data.get("eta"),
+        eta=(data.get("eta") or "").strip() or None,
         status="RESERVED",
         booking_source=booking_source,
-        purpose_of_visit=purpose_val,
-        adults_count=data.get("adults_count", 1),
-        children_count=data.get("children_count", 0),
-        special_requests=data.get("special_requests") or [],
+        purpose_of_visit=(data.get("purpose_of_visit") or "").strip().upper() or None,
+        adults_count=adults,
+        children_count=children,
+        special_requests=list(data.get("special_requests") or []),
         reservation_notes=(data.get("reservation_notes") or "").strip() or None,
-        rate_per_night=rate_per_night,
-        total_room_charges=total_room_charges,
-        tax_amount=tax_amount,
-        grand_total=grand_total,
-        paid_amount=Decimal("0.00"),
+        rate_per_night=rate,
+        total_room_charges=total,
+        tax_amount=tax,
+        grand_total=grand,
+        paid_amount=ZERO,
         idempotency_key=idempotency_key,
     )
     session.add(res)
     await session.flush()
 
-    # 5. Automatically Initialize Guest Folio
-    folio_number = generate_random_code("FOL")
     folio = GuestFolio(
-        folio_number=folio_number,
+        folio_number=await generate_unique_code(session, GuestFolio.folio_number, GuestFolio.outlet_id, outlet_id, "FOL"),
         client_id=client_id,
         outlet_id=outlet_id,
         reservation_id=res.id,
-        guest_id=guest_id,
+        guest_id=guest.id,
         status="OPEN",
-        subtotal=total_room_charges,
-        tax_total=tax_amount,
-        grand_total=grand_total,
-        paid_amount=Decimal("0.00"),
-        balance_due=grand_total,
+        subtotal=total,
+        tax_total=tax,
+        grand_total=grand,
+        paid_amount=ZERO,
+        balance_due=grand,
     )
     session.add(folio)
     await session.flush()
-
-    # Post Nightly Room Charge Line Item
-    line_item = FolioLineItem(
-        client_id=client_id,
-        outlet_id=outlet_id,
-        folio_id=folio.id,
-        charge_category="ROOM_CHARGE",
-        description=f"Room Tariff ({nights} night{'s' if nights > 1 else ''} @ ₹{rate_per_night}/nt)",
-        unit_price=rate_per_night,
-        quantity=nights,
-        tax_rate=tax_rate,
-        tax_amount=tax_amount,
-        total_amount=grand_total,
-        posted_by_user_id=user_id,
-    )
-    session.add(line_item)
-
-    # 6. Optional Advance Payment
-    advance_amount = Decimal(str(data.get("advance_payment", "0.00")))
-    if advance_amount > Decimal("0.00"):
-        payment = FolioPayment(
+    session.add(
+        FolioLineItem(
             client_id=client_id,
             outlet_id=outlet_id,
             folio_id=folio.id,
-            amount=advance_amount,
-            payment_method=data.get("payment_method", "CASH").upper(),
-            transaction_ref=data.get("transaction_ref"),
-            receipt_number=generate_random_code("RCP"),
-            received_by_user_id=user_id,
+            charge_category="ROOM_CHARGE",
+            description=f"Room Tariff ({nights} night{'s' if nights != 1 else ''} @ ₹{rate}/nt)",
+            unit_price=rate,
+            quantity=nights,
+            tax_rate=tax_rate,
+            tax_amount=tax,
+            total_amount=grand,
+            posted_by_user_id=user_id,
+            posted_at=utc_now(),
         )
-        session.add(payment)
-        folio.paid_amount += advance_amount
-        folio.balance_due = max(Decimal("0.00"), folio.grand_total - folio.paid_amount)
-        res.paid_amount += advance_amount
+    )
+
+    if advance > ZERO:
+        session.add(
+            FolioPayment(
+                client_id=client_id,
+                outlet_id=outlet_id,
+                folio_id=folio.id,
+                amount=advance,
+                payment_method=payment_method,
+                receipt_number=generate_random_code("RCP"),
+                received_by_user_id=user_id,
+                payment_date=utc_now(),
+            )
+        )
+        folio.paid_amount = advance
+        res.paid_amount = advance
+    _refresh_folio_status(folio, user_id)
+
+    _audit(
+        session, client_id, outlet_id, user_id, "CREATE_RESERVATION", res.id,
+        new={"code": res.reservation_code, "room_id": res.room_id, "source": booking_source,
+             "total": float(grand), "advance": float(advance), "payment_method": payment_method if advance else None},
+    )
+    if blacklist_overridden:
+        _audit(
+            session, client_id, outlet_id, user_id, "BLACKLIST_OVERRIDE", res.id,
+            new={"guest_id": guest.id, "role": actor_role, "blacklist_reason": guest.blacklist_reason,
+                 "at": utc_now().isoformat()},
+            notes=(data.get("blacklist_override_reason") or "").strip(),
+        )
+
+    if instant:
+        res.status = "CHECKED_IN"
+        res.actual_check_in_time = utc_now()
+        room.status = "OCCUPIED"
+        # Ensure occupied room never lingers in the cleaning queue while guest is in-house
+        await session.execute(
+            delete(HousekeepingTask).where(
+                HousekeepingTask.client_id == client_id,
+                HousekeepingTask.outlet_id == outlet_id,
+                HousekeepingTask.room_id == room.id,
+                HousekeepingTask.status.in_(["PENDING", "IN_PROGRESS"]),
+            )
+        )
+        _audit(session, client_id, outlet_id, user_id, "CHECK_IN", res.id,
+               notes=f"Instant check-in into Room #{room.room_number}")
+
+    res.guest = guest
+    res.room = room
+    res.category = category
 
     await session.flush()
-
-    # Finalize Idempotency
     await finalize_idempotency(
-        session,
-        client_id,
-        idempotency_key,
-        201,
-        {
-            "reservation_id": res.id,
-            "reservation_code": res.reservation_code,
-            "folio_id": folio.id,
-        },
+        session, client_id, idempotency_key, 201,
+        {"reservation_id": res.id, "reservation_code": res.reservation_code, "folio_id": folio.id},
     )
-
-    # Audit Log
-    audit = OperationalAuditLog(
-        client_id=client_id,
-        outlet_id=outlet_id,
-        action="CREATE_RESERVATION",
-        entity_type="RESERVATION",
-        entity_id=res.id,
-        new_state={
-            "code": res.reservation_code,
-            "room_id": room_id,
-            "source": booking_source,
-            "total": float(grand_total),
-        },
-        performed_by_user_id=user_id,
-    )
-    session.add(audit)
     await session.commit()
+    return res
 
-    # Reload fresh with all relationships eagerly loaded
-    return await get_reservation_with_relations(session, res.id)
+
+# =============================================================================
+# Check-in / Check-out
+# =============================================================================
+
+
+async def _has_blacklist_override(session: AsyncSession, reservation_id: int) -> bool:
+    row = (
+        await session.execute(
+            select(OperationalAuditLog.id).where(
+                OperationalAuditLog.entity_type == "RESERVATION",
+                OperationalAuditLog.entity_id == reservation_id,
+                OperationalAuditLog.action == "BLACKLIST_OVERRIDE",
+            ).limit(1)
+        )
+    ).first()
+    return row is not None
 
 
 async def check_in_guest(
@@ -403,75 +726,60 @@ async def check_in_guest(
     reservation_id: int,
     user_id: Optional[int],
     room_id: Optional[int] = None,
+    actor_role: Optional[str] = None,
+    blacklist_override_reason: Optional[str] = None,
 ) -> Reservation:
-    """1-Click Guest Check-In with optional physical room allotment if unassigned."""
-    stmt = (
-        select(Reservation)
-        .options(selectinload(Reservation.guest), selectinload(Reservation.room))
-        .where(Reservation.id == reservation_id)
-        .with_for_update()
-    )
-    res = (await session.execute(stmt)).scalars().first()
-    if not res or res.client_id != client_id or res.outlet_id != outlet_id:
-        raise ValueError("Reservation not found.")
-
-    # Idempotent safety: if already checked in, return current state
+    res = await _load_for_update(session, client_id, outlet_id, reservation_id, load_folios=False)
     if res.status == "CHECKED_IN":
         return res
     if res.status != "RESERVED":
-        raise ValueError(f"Cannot check in a {res.status.lower()} reservation.")
+        raise BookingError(f"Cannot check in a {res.status.lower()} reservation.", "INVALID_STATUS")
 
-    # If reservation has no room assigned yet, assign the provided room_id (with collision check)
+    overridden = False
+    if res.guest and res.guest.is_blacklisted and not await _has_blacklist_override(session, res.id):
+        overridden = _enforce_blacklist(res.guest, actor_role, blacklist_override_reason)
+
     if res.room_id is None:
         if room_id is None:
-            raise ValueError("Please assign a physical room before checking in this guest.")
-        is_avail = await validate_room_availability(
-            session,
-            outlet_id,
-            room_id,
-            res.check_in_date,
-            res.check_out_date,
-            exclude_reservation_id=res.id,
-        )
-        if not is_avail:
-            raise ValueError("Selected room is already occupied or reserved for these stay dates.")
-        target_room = (
-            (await session.execute(select(Room).where(Room.id == room_id).with_for_update())).scalars().first()
-        )
-        if not target_room or target_room.outlet_id != outlet_id or not target_room.is_active:
-            raise ValueError("Selected room does not belong to this property.")
-        if target_room.status in ("OOO", "MAINTENANCE", "OCCUPIED"):
-            raise ValueError(f"Room #{target_room.room_number} is currently {target_room.status}.")
-        res.room_id = room_id
-        res.room = target_room
+            raise BookingError("Please assign a physical room before checking in this guest.", "ROOM_REQUIRED")
+        if not await validate_room_availability(session, outlet_id, int(room_id), res.check_in_date, res.check_out_date, res.id):
+            raise BookingError("Selected room is already occupied or reserved for these stay dates.", "ROOM_UNAVAILABLE")
+        target = await session.get(Room, int(room_id))
+        if target.category_id and target.category_id != res.category_id:
+            raise BookingError(
+                "Selected room is in a different category. Use Change Room to confirm the price difference first.",
+                "ROOM_CATEGORY_MISMATCH",
+            )
+        _assert_room_ready(target)
+        res.room_id = target.id
+        res.room = target
+        room = target
     else:
-        assigned_room = (
-            (await session.execute(select(Room).where(Room.id == res.room_id).with_for_update())).scalars().first()
-        )
-        if assigned_room:
-            if assigned_room.status in ("OOO", "MAINTENANCE", "OCCUPIED"):
-                raise ValueError(f"Assigned Room #{assigned_room.room_number} is currently {assigned_room.status}.")
-            res.room = assigned_room
+        room = (await _lock_rooms(session, outlet_id, [res.room_id])).get(res.room_id)
+        if room is None:
+            raise BookingError("Assigned room no longer exists.", "ROOM_NOT_FOUND")
+        _assert_room_ready(room)
+        res.room = room
 
     res.status = "CHECKED_IN"
-    res.actual_check_in_time = datetime.utcnow()
-
-    # Update assigned room to OCCUPIED
-    if res.room:
-        res.room.status = "OCCUPIED"
-
-    audit = OperationalAuditLog(
-        client_id=client_id,
-        outlet_id=outlet_id,
-        action="CHECK_IN",
-        entity_type="RESERVATION",
-        entity_id=res.id,
-        notes=f"Guest checked into Room #{res.room.room_number if res.room else 'Unallocated'}",
-        performed_by_user_id=user_id,
+    res.actual_check_in_time = utc_now()
+    room.status = "OCCUPIED"
+    # Ensure occupied room never appears in Housekeeping cleaning queue until guest checks out
+    await session.execute(
+        delete(HousekeepingTask).where(
+            HousekeepingTask.client_id == client_id,
+            HousekeepingTask.outlet_id == outlet_id,
+            HousekeepingTask.room_id == room.id,
+            HousekeepingTask.status.in_(["PENDING", "IN_PROGRESS"]),
+        )
     )
-    session.add(audit)
+    _audit(session, client_id, outlet_id, user_id, "CHECK_IN", res.id, notes=f"Guest checked into Room #{room.room_number}")
+    if overridden:
+        _audit(session, client_id, outlet_id, user_id, "BLACKLIST_OVERRIDE", res.id,
+               new={"guest_id": res.guest_id, "role": actor_role, "stage": "CHECK_IN", "at": utc_now().isoformat()},
+               notes=(blacklist_override_reason or "").strip())
     await session.commit()
-    return await get_reservation_with_relations(session, res.id)
+    return res
 
 
 async def check_out_guest(
@@ -481,63 +789,200 @@ async def check_out_guest(
     reservation_id: int,
     user_id: Optional[int],
 ) -> Reservation:
-    """1-Click Guest Check-Out, closes paid folios, switches room to CLEANING, and creates housekeeping task."""
-    stmt = (
-        select(Reservation)
-        .options(
-            selectinload(Reservation.guest),
-            selectinload(Reservation.room),
-            selectinload(Reservation.folios),
-        )
-        .where(Reservation.id == reservation_id)
-        .with_for_update()
-    )
-    res = (await session.execute(stmt)).scalars().first()
-    if not res or res.client_id != client_id or res.outlet_id != outlet_id:
-        raise ValueError("Reservation not found.")
-
+    """Check-out. Early departure is charged only for nights actually stayed (policy 1); scheduled dates are kept."""
+    res = await _load_for_update(session, client_id, outlet_id, reservation_id)
     if res.status == "CHECKED_OUT":
         return res
     if res.status != "CHECKED_IN":
-        raise ValueError(f"Only checked-in reservations can be checked out (current status: {res.status}).")
+        raise BookingError(f"Only checked-in reservations can be checked out (current status: {res.status}).", "INVALID_STATUS")
+
+    now = utc_now()
+    actual_date = to_business_date(now)
+    folio = _primary_folio(res)
+    scheduled_nights = (res.check_out_date - res.check_in_date).days
+    # Minimum one chargeable night (pre-existing rule); a same-day departure is charged one night.
+    stayed_nights = max(1, (actual_date - res.check_in_date).days)
+
+    if actual_date < res.check_out_date and stayed_nights < scheduled_nights:
+        before = _snapshot(res)
+        original_total = money(res.grand_total)
+        _apply_room_pricing(res, folio, money(res.rate_per_night), stayed_nights)
+        _audit(
+            session, client_id, outlet_id, user_id, "EARLY_CHECKOUT_ADJUSTMENT", res.id,
+            old=before,
+            new={**_snapshot(res), "scheduled_nights": scheduled_nights, "nights_stayed": stayed_nights,
+                 "actual_checkout_date": actual_date.isoformat(), "original_total": float(original_total),
+                 "revised_total": float(res.grand_total),
+                 "adjustment": float(money(res.grand_total) - original_total),
+                 "refund_due": float(refund_due(folio))},
+        )
 
     res.status = "CHECKED_OUT"
-    res.actual_check_out_time = datetime.utcnow()
+    res.actual_check_out_time = now
+    if folio:
+        _refresh_folio_status(folio, user_id)
 
-    # Settle only fully-paid folios; keep unpaid folios OPEN so balance_due remains collectable
-    for f in res.folios:
-        if f.status == "OPEN" and (f.balance_due or Decimal("0.00")) <= Decimal("0.00"):
-            f.status = "SETTLED"
-            f.closed_at = datetime.utcnow()
-            f.closed_by_user_id = user_id
-
-    # Switch room to dirty and dispatch housekeeping
-    if res.room:
-        res.room.status = "CLEANING"
-        hk_task = HousekeepingTask(
-            client_id=client_id,
-            outlet_id=outlet_id,
-            room_id=res.room.id,
-            task_type="DEPARTURE_CLEAN",
-            priority="NORMAL",
-            status="PENDING",
-            room_status_before="DIRTY",
-            room_status_after="CLEAN",
-            notes=f"Auto-dispatched turnover after check-out of {res.guest.full_name}",
-        )
-        session.add(hk_task)
-
-    audit = OperationalAuditLog(
-        client_id=client_id,
-        outlet_id=outlet_id,
-        action="CHECK_OUT",
-        entity_type="RESERVATION",
-        entity_id=res.id,
-        performed_by_user_id=user_id,
-    )
-    session.add(audit)
+    if res.room_id:
+        room = (await _lock_rooms(session, outlet_id, [res.room_id])).get(res.room_id)
+        if room:
+            room.status = "CLEANING"
+            # Replace any stale active tasks on this room so check-out leaves exactly one clean DEPARTURE_CLEAN task
+            await session.execute(
+                delete(HousekeepingTask).where(
+                    HousekeepingTask.client_id == client_id,
+                    HousekeepingTask.outlet_id == outlet_id,
+                    HousekeepingTask.room_id == room.id,
+                    HousekeepingTask.status.in_(["PENDING", "IN_PROGRESS"]),
+                )
+            )
+            session.add(_housekeeping_task(
+                client_id, outlet_id, room.id,
+                f"Auto-dispatched turnover after check-out of {res.guest.full_name if res.guest else 'guest'}",
+            ))
+    _audit(session, client_id, outlet_id, user_id, "CHECK_OUT", res.id,
+           new={"actual_checkout_date": actual_date.isoformat(), "balance_due": float(folio.balance_due) if folio else 0.0})
     await session.commit()
-    return await get_reservation_with_relations(session, res.id)
+    return res
+
+
+async def revert_check_out(
+    session: AsyncSession,
+    client_id: int,
+    outlet_id: int,
+    reservation_id: int,
+    user_id: Optional[int],
+    reason: Optional[str] = None,
+) -> Reservation:
+    """Reverts a CHECKED_OUT reservation back to CHECKED_IN (In-House), restores room to OCCUPIED, and clears pending turnover cleaning."""
+    from sqlalchemy import delete as _sql_delete
+
+    res = await _load_for_update(session, client_id, outlet_id, reservation_id)
+    if res.status == "CHECKED_IN":
+        return res
+    if res.status != "CHECKED_OUT":
+        raise BookingError(
+            f"Only checked-out reservations can be reverted to In-House (current status: {res.status}).",
+            "INVALID_STATUS",
+        )
+    if not res.room_id:
+        raise BookingError("Cannot revert check-out because no physical room is linked to this reservation.", "ROOM_REQUIRED")
+
+    room = (await _lock_rooms(session, outlet_id, [res.room_id])).get(res.room_id)
+    if not room or not room.is_active:
+        raise BookingError("Assigned room no longer exists or is inactive.", "ROOM_NOT_FOUND")
+    if room.status in ROOM_BLOCKED_STATUSES:
+        raise BookingError(f"Room #{room.room_number} is currently under maintenance ({room.status}).", "ROOM_NOT_READY")
+
+    # Ensure no other guest is currently checked into this room
+    other_in_house = (
+        await session.execute(
+            select(Reservation.id).where(
+                Reservation.outlet_id == outlet_id,
+                Reservation.room_id == room.id,
+                Reservation.id != res.id,
+                Reservation.status == "CHECKED_IN",
+            ).limit(1)
+        )
+    ).first()
+    if other_in_house or room.status == "OCCUPIED":
+        raise BookingError(
+            f"Room #{room.room_number} is already occupied by another checked-in guest.",
+            "ROOM_UNAVAILABLE",
+        )
+
+    before = _snapshot(res)
+    folio = _primary_folio(res)
+    scheduled_nights = max(1, (res.check_out_date - res.check_in_date).days)
+
+    # Restore full scheduled nights tariff if early check-out had shortened billed nights
+    if folio:
+        room_item = next((li for li in folio.line_items if li.charge_category == "ROOM_CHARGE"), None)
+        if room_item and int(room_item.quantity) < scheduled_nights:
+            _apply_room_pricing(res, folio, money(res.rate_per_night), scheduled_nights)
+        else:
+            _refresh_folio_status(folio, user_id)
+
+    res.status = "CHECKED_IN"
+    res.actual_check_out_time = None
+    room.status = "OCCUPIED"
+
+    # Remove active auto-dispatched departure cleaning task for this room since guest is back in-house
+    await session.execute(
+        _sql_delete(HousekeepingTask).where(
+            HousekeepingTask.client_id == client_id,
+            HousekeepingTask.outlet_id == outlet_id,
+            HousekeepingTask.room_id == room.id,
+            HousekeepingTask.task_type == "DEPARTURE_CLEAN",
+            HousekeepingTask.status.in_(["PENDING", "IN_PROGRESS"]),
+        )
+    )
+
+    clean_reason = (reason or "").strip() or "Front-desk reverted check-out back to In-House via Kanban"
+    _audit(
+        session,
+        client_id,
+        outlet_id,
+        user_id,
+        "REVERT_CHECK_OUT",
+        res.id,
+        old=before,
+        new={**_snapshot(res), "room_number": room.room_number, "room_status": room.status},
+        notes=clean_reason,
+    )
+    await session.commit()
+    return res
+
+
+# =============================================================================
+# Room change / category change (policy 2)
+# =============================================================================
+
+
+def quote_room_change(res: Reservation, target_room: Room, target_category: RoomCategory) -> Dict[str, Any]:
+    nights = (res.check_out_date - res.check_in_date).days
+    current_rate = money(res.rate_per_night)
+    category_changed = target_category.id != res.category_id
+    new_rate = default_rate(target_room, target_category) if category_changed else current_rate
+    _, _, _, current_total = compute_room_charges(current_rate, nights)
+    _, _, _, new_total = compute_room_charges(new_rate, nights)
+    return {
+        "reservation_id": res.id,
+        "target_room_id": target_room.id,
+        "target_room_number": target_room.room_number,
+        "current_category_id": res.category_id,
+        "current_category_name": res.category.name if res.category else "",
+        "target_category_id": target_category.id,
+        "target_category_name": target_category.name,
+        "category_changed": category_changed,
+        "nights": nights,
+        "current_rate": current_rate,
+        "new_rate": new_rate,
+        "current_total": current_total,
+        "new_total": new_total,
+        "difference": money(new_total - current_total),
+        "requires_confirmation": category_changed and new_rate != current_rate,
+    }
+
+
+async def get_room_change_quote(session, client_id, outlet_id, reservation_id, new_room_id) -> Dict[str, Any]:
+    res = await get_reservation_with_relations(session, reservation_id)
+    if res.client_id != client_id or res.outlet_id != outlet_id:
+        raise BookingError("Reservation not found.", "RESERVATION_NOT_FOUND")
+    room = (await session.execute(select(Room).where(Room.id == new_room_id, Room.outlet_id == outlet_id))).scalars().first()
+    if not room or not room.is_active:
+        raise BookingError("Target room does not belong to this property or is inactive.", "ROOM_NOT_FOUND")
+    cat = await session.get(RoomCategory, room.category_id or res.category_id)
+    return quote_room_change(res, room, cat)
+
+
+def _price_confirmation_error(q: Dict[str, Any]) -> BookingError:
+    direction = "upgrade" if q["difference"] > 0 else "downgrade"
+    return BookingError(
+        f"Category {direction} from {q['current_category_name']} to {q['target_category_name']} changes the rate "
+        f"from ₹{q['current_rate']} to ₹{q['new_rate']}/night (total ₹{q['current_total']} → ₹{q['new_total']}, "
+        f"difference ₹{q['difference']}). Staff confirmation is required.",
+        "PRICE_CONFIRMATION_REQUIRED",
+    )
 
 
 async def reassign_room(
@@ -547,78 +992,70 @@ async def reassign_room(
     reservation_id: int,
     new_room_id: int,
     user_id: Optional[int],
+    confirm_price_change: bool = False,
 ) -> Reservation:
-    """Moves reservation to a new room with double-booking check."""
-    stmt = (
-        select(Reservation)
-        .options(selectinload(Reservation.room))
-        .where(Reservation.id == reservation_id)
-        .with_for_update()
-    )
-    res = (await session.execute(stmt)).scalars().first()
-    if not res or res.client_id != client_id or res.outlet_id != outlet_id:
-        raise ValueError("Reservation not found.")
-    if res.status not in ("RESERVED", "CHECKED_IN"):
-        raise ValueError(f"Cannot reassign room for a {res.status.lower()} reservation.")
+    res = await _load_for_update(session, client_id, outlet_id, reservation_id)
+    if res.status not in ACTIVE_STAY_STATUSES:
+        raise BookingError(f"Cannot reassign room for a {res.status.lower()} reservation.", "INVALID_STATUS")
+    if res.room_id == new_room_id:
+        return res
 
-    is_avail = await validate_room_availability(
-        session,
-        outlet_id,
-        new_room_id,
-        res.check_in_date,
-        res.check_out_date,
-        exclude_reservation_id=res.id,
-    )
-    if not is_avail:
-        raise ValueError("Target room is occupied or reserved for the stay period.")
-
-    new_r = (
-        (
-            await session.execute(
-                select(Room).where(Room.id == new_room_id, Room.outlet_id == outlet_id).with_for_update()
-            )
+    target = (await session.execute(select(Room).where(Room.id == new_room_id, Room.outlet_id == outlet_id))).scalars().first()
+    if not target or not target.is_active:
+        raise BookingError("Target room does not belong to this property or is inactive.", "ROOM_NOT_FOUND")
+    target_category = await session.get(RoomCategory, target.category_id or res.category_id)
+    quote = quote_room_change(res, target, target_category)
+    if quote["requires_confirmation"] and not confirm_price_change:
+        raise _price_confirmation_error(quote)
+    if quote["category_changed"]:
+        _validate_occupancy(target_category, res.adults_count, res.children_count)
+        await validate_category_availability(
+            session, outlet_id, target_category.id, res.check_in_date, res.check_out_date, res.id
         )
-        .scalars()
-        .first()
-    )
-    if not new_r or not new_r.is_active:
-        raise ValueError("Target room does not belong to this property or is inactive.")
 
     old_room_id = res.room_id
+    rooms = await _lock_rooms(session, outlet_id, [old_room_id, new_room_id])
+    locked_target = rooms.get(new_room_id)
+    if not locked_target or not locked_target.is_active:
+        raise BookingError("Target room does not belong to this property or is inactive.", "ROOM_NOT_FOUND")
+    if not await validate_room_availability(
+        session, outlet_id, new_room_id, res.check_in_date, res.check_out_date, res.id, locked_room=locked_target
+    ):
+        raise BookingError("Target room is occupied or reserved for the stay period.", "ROOM_UNAVAILABLE")
+    if res.status == "CHECKED_IN" or res.check_in_date <= business_today():
+        _assert_room_ready(locked_target)
+
+    before = _snapshot(res)
     res.room_id = new_room_id
-    if new_r.category_id and new_r.category_id != res.category_id:
-        await validate_category_availability(
-            session,
-            outlet_id,
-            new_r.category_id,
-            res.check_in_date,
-            res.check_out_date,
-            exclude_reservation_id=res.id,
-        )
-        res.category_id = new_r.category_id
+    res.room = locked_target
+    if quote["category_changed"]:
+        res.category_id = target_category.id
+        res.category = target_category
+        _apply_room_pricing(res, _primary_folio(res), quote["new_rate"], quote["nights"])
 
-    # If guest is in-house, release old room and occupy new room
     if res.status == "CHECKED_IN":
-        if old_room_id and old_room_id != new_room_id:
-            old_r = (
-                (await session.execute(select(Room).where(Room.id == old_room_id).with_for_update())).scalars().first()
-            )
-            if old_r:
-                old_r.status = "CLEANING"
-        new_r.status = "OCCUPIED"
+        if old_room_id and old_room_id in rooms:
+            rooms[old_room_id].status = "CLEANING"
+            session.add(_housekeeping_task(client_id, outlet_id, old_room_id,
+                                           f"Room vacated by in-house move of reservation {res.reservation_code}"))
+        locked_target.status = "OCCUPIED"
 
-    audit = OperationalAuditLog(
-        client_id=client_id,
-        outlet_id=outlet_id,
-        action="ROOM_REASSIGN",
-        entity_type="RESERVATION",
-        entity_id=res.id,
+    _audit(
+        session, client_id, outlet_id, user_id, "ROOM_REASSIGN", res.id, old=before,
+        new={**_snapshot(res),
+             "price_confirmation": ({"confirmed_by_user_id": user_id, "confirmed_at": utc_now().isoformat(),
+                                     "old_rate": float(quote["current_rate"]), "new_rate": float(quote["new_rate"]),
+                                     "difference": float(quote["difference"])}
+                                    if quote["category_changed"] else None)},
         notes=f"Reassigned from Room ID {old_room_id} to Room ID {new_room_id}",
-        performed_by_user_id=user_id,
     )
-    session.add(audit)
     await session.commit()
-    return await get_reservation_with_relations(session, res.id)
+    return res
+
+
+# =============================================================================
+# Update
+# =============================================================================
 
 
 async def update_reservation_tags_notes(
@@ -628,20 +1065,20 @@ async def update_reservation_tags_notes(
     reservation_id: int,
     special_requests: Optional[List[str]] = None,
     reservation_notes: Optional[str] = None,
+    user_id: Optional[int] = None,
 ) -> Reservation:
-    """Updates reservation tags (special_requests) and internal front-desk notes."""
-    await ensure_target_audience_columns(session)
-    res = await session.get(Reservation, reservation_id)
-    if not res or res.client_id != client_id or res.outlet_id != outlet_id:
-        raise ValueError("Reservation not found.")
-
+    res = await _load_for_update(session, client_id, outlet_id, reservation_id, load_folios=False)
+    if res.status in TERMINAL_STATUSES:
+        raise BookingError(f"Cannot edit a {res.status.lower()} reservation.", "INVALID_STATUS")
+    old = {"special_requests": list(res.special_requests or []), "reservation_notes": res.reservation_notes}
     if special_requests is not None:
         res.special_requests = [str(t).strip() for t in special_requests if str(t).strip()]
     if reservation_notes is not None:
         res.reservation_notes = reservation_notes.strip() or None
-
+    _audit(session, client_id, outlet_id, user_id, "UPDATE_RESERVATION_NOTES", res.id, old=old,
+           new={"special_requests": res.special_requests, "reservation_notes": res.reservation_notes})
     await session.commit()
-    return await get_reservation_with_relations(session, res.id)
+    return res
 
 
 async def update_reservation(
@@ -651,231 +1088,244 @@ async def update_reservation(
     reservation_id: int,
     user_id: Optional[int],
     data: Dict[str, Any],
+    actor_role: Optional[str] = None,
 ) -> Reservation:
-    """Updates reservation guest, stay dates, category, room allotment, pricing, tags, and notes."""
-    await ensure_target_audience_columns(session)
-    res = (
-        (
-            await session.execute(
-                select(Reservation)
-                .options(
-                    selectinload(Reservation.guest),
-                    selectinload(Reservation.room),
-                    selectinload(Reservation.category),
-                    selectinload(Reservation.folios).selectinload(GuestFolio.line_items),
-                )
-                .where(Reservation.id == reservation_id)
-                .with_for_update()
-            )
-        )
-        .scalars()
-        .first()
-    )
-    if not res or res.client_id != client_id or res.outlet_id != outlet_id:
-        raise ValueError("Reservation not found.")
+    res = await _load_for_update(session, client_id, outlet_id, reservation_id)
+    if res.status in TERMINAL_STATUSES:
+        raise BookingError(f"Cannot edit a {res.status.lower()} reservation.", "INVALID_STATUS")
+    before = _snapshot(res)
 
-    if res.status in ("CHECKED_OUT", "CANCELLED", "NO_SHOW"):
-        raise ValueError(f"Cannot edit a {res.status.lower()} reservation.")
+    new_ci = data.get("check_in_date") or res.check_in_date
+    new_co = data.get("check_out_date") or res.check_out_date
+    if res.status == "CHECKED_IN" and new_ci != res.check_in_date:
+        raise BookingError("Check-in date cannot be changed after the guest has checked in.", "CHECKIN_DATE_LOCKED")
+    if new_co <= new_ci:
+        raise BookingError("Check-out date must be after check-in date.", "INVALID_DATES")
 
-    new_check_in = data.get("check_in_date") or res.check_in_date
-    new_check_out = data.get("check_out_date") or res.check_out_date
-    if new_check_out <= new_check_in:
-        raise ValueError("Check-out date must be after check-in date.")
-
-    old_category_id = res.category_id
-    new_category_id = data.get("category_id") or res.category_id
-    category = await session.get(RoomCategory, new_category_id)
-    if not category or category.outlet_id != outlet_id:
-        raise ValueError("Invalid room category.")
-
-    # Handle physical room change / clear before category availability check
-    clear_room = bool(data.get("clear_room"))
+    # Room / category resolution
     target_room_id = res.room_id
-    if clear_room:
+    if data.get("clear_room"):
         if res.status == "CHECKED_IN":
-            raise ValueError("Cannot unassign room for a checked-in guest.")
+            raise BookingError("Cannot unassign room for a checked-in guest.", "ROOM_REQUIRED")
         target_room_id = None
     elif data.get("room_id") is not None:
         target_room_id = int(data["room_id"])
-
-    if target_room_id is not None and (
-        target_room_id != res.room_id or new_check_in != res.check_in_date or new_check_out != res.check_out_date
-    ):
+    target_room: Optional[Room] = None
+    if target_room_id is not None:
         target_room = (
-            (
-                await session.execute(
-                    select(Room).where(Room.id == target_room_id, Room.outlet_id == outlet_id).with_for_update()
-                )
-            )
-            .scalars()
-            .first()
-        )
+            await session.execute(select(Room).where(Room.id == target_room_id, Room.outlet_id == outlet_id))
+        ).scalars().first()
         if not target_room or not target_room.is_active:
-            raise ValueError("Selected room does not belong to this property.")
-        if target_room.category_id is not None and target_room.category_id != new_category_id:
-            new_category_id = target_room.category_id
-            category = await session.get(RoomCategory, new_category_id) or category
-        is_avail = await validate_room_availability(
-            session,
-            outlet_id,
-            target_room_id,
-            new_check_in,
-            new_check_out,
-            exclude_reservation_id=res.id,
-        )
-        if not is_avail:
-            raise ValueError("Selected room is occupied or reserved for these stay dates.")
+            raise BookingError("Selected room does not belong to this property.", "ROOM_NOT_FOUND")
 
-        if res.status == "CHECKED_IN" and target_room_id != res.room_id:
-            if res.room_id:
-                old_r = (
-                    (await session.execute(select(Room).where(Room.id == res.room_id).with_for_update()))
-                    .scalars()
-                    .first()
-                )
-                if old_r:
-                    old_r.status = "CLEANING"
-            target_room.status = "OCCUPIED"
+    requested_cat = int(data["category_id"]) if data.get("category_id") else None
+    if target_room is not None and target_room.category_id:
+        if requested_cat and requested_cat != target_room.category_id:
+            raise BookingError("Selected room does not belong to the selected room category.", "ROOM_CATEGORY_MISMATCH")
+        new_category_id = target_room.category_id
+    else:
+        new_category_id = requested_cat or res.category_id
+    category = await session.get(RoomCategory, new_category_id)
+    if not category or category.outlet_id != outlet_id:
+        raise BookingError("Invalid room category.", "CATEGORY_NOT_FOUND")
 
-    dates_or_category_changed = (
-        new_check_in != res.check_in_date or new_check_out != res.check_out_date or new_category_id != old_category_id
-    )
+    adults = int(data["adults_count"]) if data.get("adults_count") is not None else res.adults_count
+    children = int(data["children_count"]) if data.get("children_count") is not None else res.children_count
+    _validate_occupancy(category, adults, children)
 
-    if dates_or_category_changed and res.status in ("RESERVED", "CHECKED_IN"):
-        avail_cat = await validate_category_availability(
-            session,
-            outlet_id,
-            new_category_id,
-            new_check_in,
-            new_check_out,
-            exclude_reservation_id=res.id,
-        )
-        if not avail_cat:
-            raise ValueError(f"No rooms available in {category.name} for {new_check_in} to {new_check_out}.")
+    category_changed = new_category_id != res.category_id
+    dates_changed = new_ci != res.check_in_date or new_co != res.check_out_date
+    room_changed = target_room_id != res.room_id
+
+    # Pricing decision: never silently overwrite a negotiated rate (BUG-07 / policy 2)
+    explicit_rate = data.get("rate_per_night")
+    if explicit_rate is not None:
+        rate = money(explicit_rate)
+        if rate < ZERO:
+            raise BookingError("Room rate per night cannot be negative.", "INVALID_RATE")
+    elif category_changed:
+        rate = default_rate(target_room, category)
+        if rate != money(res.rate_per_night) and not data.get("confirm_price_change"):
+            if target_room is not None:
+                q = quote_room_change(res, target_room, category)
+            else:
+                nights = (new_co - new_ci).days
+                _, _, _, cur_total = compute_room_charges(res.rate_per_night, nights)
+                _, _, _, new_total = compute_room_charges(rate, nights)
+                q = {"current_category_name": res.category.name if res.category else "", "target_category_name": category.name,
+                     "current_rate": money(res.rate_per_night), "new_rate": rate, "current_total": cur_total,
+                     "new_total": new_total, "difference": money(new_total - cur_total)}
+            raise _price_confirmation_error(q)
+    else:
+        rate = money(res.rate_per_night)
+
+    # Availability (lock order: category -> rooms)
+    if dates_changed or category_changed:
+        await validate_category_availability(session, outlet_id, new_category_id, new_ci, new_co, res.id)
+    rooms = await _lock_rooms(session, outlet_id, [res.room_id, target_room_id])
+    locked_target_room = rooms.get(target_room_id) if target_room_id is not None else None
+    if target_room_id is not None and (room_changed or dates_changed):
+        if not await validate_room_availability(
+            session, outlet_id, target_room_id, new_ci, new_co, res.id, locked_room=locked_target_room
+        ):
+            raise BookingError("Selected room is occupied or reserved for these stay dates.", "ROOM_UNAVAILABLE")
+        if room_changed and (res.status == "CHECKED_IN" or new_ci <= business_today()):
+            _assert_room_ready(locked_target_room or target_room)
+
+    if res.status == "CHECKED_IN" and room_changed:
+        if res.room_id and res.room_id in rooms:
+            rooms[res.room_id].status = "CLEANING"
+            session.add(_housekeeping_task(client_id, outlet_id, res.room_id,
+                                           f"Room vacated by in-house move of reservation {res.reservation_code}"))
+        if target_room_id in rooms:
+            rooms[target_room_id].status = "OCCUPIED"
 
     res.room_id = target_room_id
+    res.room = locked_target_room
     res.category_id = new_category_id
-    res.check_in_date = new_check_in
-    res.check_out_date = new_check_out
+    res.category = category
+    res.check_in_date = new_ci
+    res.check_out_date = new_co
+    res.adults_count = adults
+    res.children_count = children
 
-    # Update Guest Fields
+    # Guest: a phone change re-links to the matching guest profile instead of rewriting history (RISK-05)
     guest = res.guest
-    if guest:
-        if data.get("guest_first_name") is not None:
-            guest.first_name = data["guest_first_name"].strip() or guest.first_name
+    if data.get("guest_phone") is not None:
+        new_phone = validate_guest_phone(data["guest_phone"])
+        if guest is None or new_phone != guest.phone:
+            other = (
+                await session.execute(select(Guest).where(Guest.client_id == client_id, Guest.phone == new_phone))
+            ).scalars().first()
+            if other is None:
+                other = Guest(
+                    client_id=client_id, outlet_id=outlet_id,
+                    first_name=(data.get("guest_first_name") or (guest.first_name if guest else "")).strip() or "Guest",
+                    last_name=(data.get("guest_last_name") or (guest.last_name if guest else "")).strip() or "-",
+                    phone=new_phone, tags=[],
+                )
+                session.add(other)
+                await session.flush()
+            if other.is_blacklisted and _enforce_blacklist(other, actor_role, data.get("blacklist_override_reason")):
+                _audit(session, client_id, outlet_id, user_id, "BLACKLIST_OVERRIDE", res.id,
+                       new={"guest_id": other.id, "role": actor_role, "stage": "EDIT", "at": utc_now().isoformat()},
+                       notes=(data.get("blacklist_override_reason") or "").strip())
+            res.guest_id = other.id
+            res.guest = other
+            for f in res.folios or []:
+                f.guest_id = other.id
+            guest = other
+    if guest is not None:
+        if data.get("guest_first_name") is not None and data["guest_first_name"].strip():
+            guest.first_name = data["guest_first_name"].strip()
         if data.get("guest_last_name") is not None:
-            guest.last_name = data["guest_last_name"].strip()
-        if data.get("guest_phone") is not None and data["guest_phone"].strip():
-            guest.phone = data["guest_phone"].strip()
-        if "guest_email" in data and data["guest_email"] is not None:
-            guest.email = data["guest_email"].strip() or None
-        if "id_type" in data and data["id_type"] is not None:
-            guest.id_type = data["id_type"].strip() or None
-        if "id_number" in data and data["id_number"] is not None:
-            guest.id_number = data["id_number"].strip() or None
-        if "city" in data and data["city"] is not None:
-            guest.city = data["city"].strip() or None
-        if "state" in data and data["state"] is not None:
-            guest.state = data["state"].strip() or None
-        if "date_of_birth" in data and data["date_of_birth"] is not None:
-            dob_str = data["date_of_birth"].strip()
-            if dob_str:
-                try:
-                    guest.date_of_birth = datetime.strptime(dob_str, "%Y-%m-%d").date()
-                except ValueError:
-                    pass
-            else:
-                guest.date_of_birth = None
+            guest.last_name = data["guest_last_name"].strip() or guest.last_name
+        for field in ("email", "id_type", "id_number", "city", "state"):
+            key = "guest_email" if field == "email" else field
+            if data.get(key) is not None:
+                setattr(guest, field, str(data[key]).strip() or None)
+        if data.get("date_of_birth") is not None:
+            guest.date_of_birth = _parse_dob(data["date_of_birth"])
         if data.get("purpose_of_visit") is not None:
             guest.purpose_of_visit = data["purpose_of_visit"].strip() or None
 
-    # Update Stay Metadata
     if data.get("booking_source") is not None:
         src = str(data["booking_source"]).upper()
-        if src in ["WALKIN", "DIRECT", "WHATSAPP", "WEBSITE", "OTHER"]:
-            res.booking_source = src
+        if src not in VALID_BOOKING_SOURCES:
+            raise BookingError(f"Unsupported booking source {src}.", "INVALID_SOURCE")
+        res.booking_source = src
     if data.get("purpose_of_visit") is not None:
         res.purpose_of_visit = data["purpose_of_visit"].strip() or None
-    if data.get("adults_count") is not None:
-        res.adults_count = max(1, int(data["adults_count"]))
-    if data.get("children_count") is not None:
-        res.children_count = max(0, int(data["children_count"]))
-    if "eta" in data and data["eta"] is not None:
+    if data.get("eta") is not None:
         res.eta = data["eta"].strip() or None
     if data.get("special_requests") is not None:
         res.special_requests = [str(t).strip() for t in data["special_requests"] if str(t).strip()]
-    if "reservation_notes" in data and data["reservation_notes"] is not None:
+    if data.get("reservation_notes") is not None:
         res.reservation_notes = data["reservation_notes"].strip() or None
 
-    # Recompute Tariff & Sync Open/Settled Folio
-    nights = max(1, (new_check_out - new_check_in).days)
-    if data.get("rate_per_night") is not None:
-        rate_per_night = Decimal(str(data["rate_per_night"]))
-    elif new_category_id != old_category_id:
-        rate_per_night = Decimal(str(category.base_price))
-    else:
-        rate_per_night = res.rate_per_night
+    nights = (new_co - new_ci).days
+    if dates_changed or category_changed or rate != money(res.rate_per_night):
+        _apply_room_pricing(res, _primary_folio(res), rate, nights)
 
-    if rate_per_night < Decimal("0.00"):
-        raise ValueError("Room rate per night cannot be negative.")
-
-    total_room_charges = rate_per_night * nights
-    tax_rate = calculate_gst_tax_rate(rate_per_night)
-    tax_amount = round((total_room_charges * tax_rate) / Decimal("100.00"), 2)
-    room_grand_total = total_room_charges + tax_amount
-
-    res.rate_per_night = rate_per_night
-    res.total_room_charges = total_room_charges
-    res.tax_amount = tax_amount
-    res.grand_total = room_grand_total
-
-    for folio in res.folios:
-        if folio.status in ("OPEN", "SETTLED"):
-            room_item = next(
-                (li for li in folio.line_items if li.charge_category == "ROOM_CHARGE"),
-                None,
-            )
-            if room_item:
-                room_item.description = (
-                    f"Room Tariff ({nights} night{'s' if nights > 1 else ''} @ ₹{rate_per_night}/nt)"
-                )
-                room_item.unit_price = rate_per_night
-                room_item.quantity = nights
-                room_item.tax_rate = tax_rate
-                room_item.tax_amount = tax_amount
-                room_item.total_amount = room_grand_total
-
-            other_items = [li for li in folio.line_items if li.charge_category != "ROOM_CHARGE"]
-            extra_sub = sum((li.unit_price * li.quantity for li in other_items), Decimal("0.00"))
-            extra_tax = sum((li.tax_amount for li in other_items), Decimal("0.00"))
-            folio.subtotal = total_room_charges + extra_sub
-            folio.tax_total = tax_amount + extra_tax
-            discount_amt = folio.discount_amount or Decimal("0.00")
-            folio.grand_total = max(Decimal("0.00"), folio.subtotal + folio.tax_total - discount_amt)
-            folio.balance_due = max(Decimal("0.00"), folio.grand_total - folio.paid_amount)
-            if folio.balance_due > Decimal("0.00") and folio.status == "SETTLED":
-                folio.status = "OPEN"
-                folio.closed_at = None
-                folio.closed_by_user_id = None
-            elif folio.balance_due == Decimal("0.00"):
-                folio.status = "SETTLED"
-            break
-
-    audit = OperationalAuditLog(
-        client_id=client_id,
-        outlet_id=outlet_id,
-        action="UPDATE_RESERVATION",
-        entity_type="RESERVATION",
-        entity_id=res.id,
-        new_state={
-            "category_id": res.category_id,
-            "room_id": res.room_id,
-            "check_in": str(res.check_in_date),
-            "check_out": str(res.check_out_date),
-            "grand_total": float(res.grand_total),
-        },
-        performed_by_user_id=user_id,
-    )
-    session.add(audit)
+    after = _snapshot(res)
+    if category_changed:
+        after["price_confirmation"] = {"confirmed_by_user_id": user_id, "confirmed_at": utc_now().isoformat(),
+                                       "old_rate": before["rate_per_night"], "new_rate": float(rate)}
+    _audit(session, client_id, outlet_id, user_id, "UPDATE_RESERVATION", res.id, old=before, new=after)
     await session.commit()
-    return await get_reservation_with_relations(session, res.id)
+    return res
+
+
+# =============================================================================
+# Cancellation / No-show (policy 5; distinct workflows)
+# =============================================================================
+
+
+async def _close_unarrived(
+    session, client_id, outlet_id, reservation_id, user_id, actor_role, new_status, reason, retained_fee
+) -> Reservation:
+    res = await _load_for_update(session, client_id, outlet_id, reservation_id)
+    action = "cancel" if new_status == "CANCELLED" else "mark as no-show"
+    if res.status != "RESERVED":
+        hint = " Checked-in guests must be checked out instead." if res.status == "CHECKED_IN" else ""
+        raise BookingError(f"Cannot {action} a {res.status.lower()} reservation.{hint}", "INVALID_STATUS")
+    if (actor_role or "").upper() not in CANCELLATION_ROLES:
+        raise BookingError(f"You are not authorized to {action} reservations.", "FORBIDDEN")
+    clean_reason = (reason or "").strip()
+    if new_status == "CANCELLED" and not clean_reason:
+        raise BookingError("A cancellation reason is required.", "REASON_REQUIRED")
+    if new_status == "NO_SHOW" and business_today() < res.check_in_date:
+        raise BookingError("A reservation can be marked as no-show only on or after its check-in date.", "NO_SHOW_TOO_EARLY")
+
+    folio = _primary_folio(res)
+    paid = money(folio.paid_amount) if folio else money(res.paid_amount)
+    if paid > ZERO:
+        if retained_fee is None:
+            raise BookingError(
+                f"₹{paid} has been paid. No cancellation policy is configured, so an authorized staff member must "
+                f"enter the amount to retain (₹0 to ₹{paid}); the remainder is recorded as a refund due.",
+                "CANCELLATION_POLICY_REQUIRED",
+            )
+        fee = money(retained_fee)
+        if fee < ZERO or fee > paid:
+            raise BookingError(f"Retained amount must be between ₹0 and ₹{paid}.", "INVALID_AMOUNT")
+        refund = money(paid - fee)
+        policy = "NO_POLICY_CONFIGURED:STAFF_DETERMINED"
+        refund_status = "PENDING_MANUAL_REFUND" if refund > ZERO else "NOT_APPLICABLE"
+    else:
+        if retained_fee not in (None, 0) and money(retained_fee) != ZERO:
+            raise BookingError("Nothing has been paid; a retained amount cannot be recorded.", "INVALID_AMOUNT")
+        fee, refund, policy, refund_status = ZERO, ZERO, "NO_PAYMENT_RECEIVED", "NOT_APPLICABLE"
+
+    before = _snapshot(res)
+    res.status = new_status
+    res.cancelled_at = utc_now()
+    res.cancelled_by_user_id = user_id
+    res.cancellation_reason = clean_reason or ("No-show" if new_status == "NO_SHOW" else None)
+    res.cancellation_fee = fee
+    res.refund_amount = refund
+    res.refund_status = refund_status
+    res.cancellation_policy_applied = policy
+    if folio:
+        folio.status = "VOID" if paid == ZERO else "CANCELLED"
+        folio.balance_due = ZERO
+        folio.closed_at = utc_now()
+        folio.closed_by_user_id = user_id
+
+    _audit(
+        session, client_id, outlet_id, user_id, "CANCEL_RESERVATION" if new_status == "CANCELLED" else "NO_SHOW", res.id,
+        old=before,
+        new={"status": new_status, "reason": res.cancellation_reason, "advance_paid": float(paid),
+             "retained_fee": float(fee), "refund_amount": float(refund), "refund_status": refund_status,
+             "policy_applied": policy, "role": actor_role},
+    )
+    await session.commit()
+    return res
+
+
+async def cancel_reservation(session, client_id, outlet_id, reservation_id, user_id, actor_role, reason, retained_fee=None):
+    return await _close_unarrived(session, client_id, outlet_id, reservation_id, user_id, actor_role, "CANCELLED", reason, retained_fee)
+
+
+async def mark_no_show(session, client_id, outlet_id, reservation_id, user_id, actor_role, reason=None, retained_fee=None):
+    return await _close_unarrived(session, client_id, outlet_id, reservation_id, user_id, actor_role, "NO_SHOW", reason, retained_fee)
