@@ -11,6 +11,7 @@ from app.services.operations.board_query_service import (
     get_reservations_list,
     get_reservations_page,
     get_category_availability,
+    get_available_rooms,
 )
 from app.services.operations.reservation_service import (
     validate_room_availability,
@@ -19,15 +20,21 @@ from app.services.operations.reservation_service import (
     create_reservation,
     check_in_guest,
     check_out_guest,
+    revert_check_out,
     reassign_room,
     update_reservation_tags_notes,
     update_reservation,
+    cancel_reservation,
+    mark_no_show,
+    get_room_change_quote,
+    refund_due,
 )
 from app.services.operations.folio_service import (
     settle_folio_payment,
 )
 from app.services.operations.housekeeping_service import (
     update_housekeeping_task,
+    mark_room_for_cleaning,
 )
 
 __all__ = [
@@ -47,9 +54,16 @@ __all__ = [
     "create_reservation",
     "check_in_guest",
     "check_out_guest",
+    "revert_check_out",
     "reassign_room",
     "update_reservation_tags_notes",
     "update_reservation",
     "settle_folio_payment",
     "update_housekeeping_task",
+    "mark_room_for_cleaning",
+    "get_available_rooms",
+    "cancel_reservation",
+    "mark_no_show",
+    "get_room_change_quote",
+    "refund_due",
 ]

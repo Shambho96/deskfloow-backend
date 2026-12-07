@@ -75,4 +75,7 @@ class Guest(Base):
     def full_name(self) -> str:
         return f"{self.first_name} {self.last_name}".strip()
 
-    __table_args__ = (Index("ix_guests_client_phone", "client_id", "phone"),)
+    __table_args__ = (
+        Index("ix_guests_client_phone", "client_id", "phone"),
+        Index("uq_guests_client_phone", "client_id", "phone", unique=True),
+    )

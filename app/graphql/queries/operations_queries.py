@@ -2,13 +2,17 @@ import strawberry
 from datetime import datetime, date
 from typing import Optional, List
 from strawberry.types import Info
-from sqlalchemy import select
+from sqlalchemy import select, or_, and_
 from sqlalchemy.orm import selectinload
 
 from app.db.session import AsyncSessionLocal
-from app.graphql.helpers import get_auth_context, parse_iso_date
+from app.graphql.helpers import get_auth_context, parse_iso_date, require_iso_date, booking_errors
 from app.models.folio import GuestFolio
 from app.models.guest import Guest
+from app.models.reservation import Reservation
+from app.models.audit_log import OperationalAuditLog
+from app.models.user import User
+from app.services.operations.common import business_today
 from app.services.operations_service import (
     get_operations_board,
     get_operations_kanban,
@@ -17,6 +21,9 @@ from app.services.operations_service import (
     get_reservations_list,
     get_reservations_page,
     get_category_availability,
+    get_available_rooms,
+    get_room_change_quote,
+    refund_due,
 )
 from app.graphql.types.operations_types import (
     OperationsBoardPayload,
@@ -35,6 +42,9 @@ from app.graphql.types.operations_types import (
     ReservationsPagePayload,
     BookingSourceEnum,
     ReservationStatusEnum,
+    AvailableRoomType,
+    RoomChangeQuoteType,
+    ReservationAuditEntryType,
 )
 from app.graphql.types.room_types import BuildingPayloadType
 
@@ -71,17 +81,27 @@ def map_guest(
         city=getattr(g, "city", None),
         state=getattr(g, "state", None),
         purpose_of_visit=getattr(g, "purpose_of_visit", None),
+        is_blacklisted=bool(getattr(g, "is_blacklisted", False)),
+        blacklist_reason=getattr(g, "blacklist_reason", None),
     )
 
 
-def map_reservation(res) -> ReservationType:
+_UNSET = object()
+
+
+def map_reservation(res, room_number_override: object = _UNSET) -> ReservationType:
     paid = float(res.paid_amount)
     total = float(res.grand_total)
+    resolved_room_num = (
+        room_number_override
+        if room_number_override is not _UNSET
+        else (res.room.room_number if res.room else None)
+    )
     return ReservationType(
         id=int(res.id),
         reservation_code=res.reservation_code,
         room_id=int(res.room_id) if res.room_id else None,
-        room_number=res.room.room_number if res.room else None,
+        room_number=resolved_room_num,
         category_id=int(res.category_id),
         category_name=res.category.name if res.category else "Standard",
         check_in_date=res.check_in_date.isoformat(),
@@ -105,12 +125,64 @@ def map_reservation(res) -> ReservationType:
         paid_amount=paid,
         balance_due=max(0.0, total - paid),
         guest=map_guest(res.guest),
+        is_overstay=res.status == "CHECKED_IN" and res.check_out_date < business_today(),
+        cancellation_reason=res.cancellation_reason,
+        cancelled_at=res.cancelled_at.isoformat() if getattr(res, "cancelled_at", None) else None,
+        cancellation_fee=float(res.cancellation_fee) if getattr(res, "cancellation_fee", None) is not None else None,
+        refund_amount=float(res.refund_amount) if getattr(res, "refund_amount", None) is not None else None,
+        refund_status=getattr(res, "refund_status", None),
+        cancellation_policy_applied=getattr(res, "cancellation_policy_applied", None),
+    )
+
+
+def map_folio(folio) -> GuestFolioType:
+    items = [
+        FolioLineItemType(
+            id=int(i.id),
+            charge_category=i.charge_category,
+            description=i.description,
+            unit_price=float(i.unit_price),
+            quantity=int(i.quantity),
+            tax_rate=float(i.tax_rate),
+            tax_amount=float(i.tax_amount),
+            total_amount=float(i.total_amount),
+            posted_at=i.posted_at.isoformat(),
+        )
+        for i in folio.line_items
+    ]
+    payments = [
+        FolioPaymentType(
+            id=int(p.id),
+            amount=float(p.amount),
+            payment_method=p.payment_method,
+            transaction_ref=p.transaction_ref,
+            status=p.status,
+            receipt_number=p.receipt_number,
+            payment_date=p.payment_date.isoformat(),
+        )
+        for p in sorted(folio.payments, key=lambda x: (x.payment_date, x.id))
+    ]
+    return GuestFolioType(
+        id=int(folio.id),
+        folio_number=folio.folio_number,
+        reservation_id=int(folio.reservation_id),
+        status=folio.status,
+        subtotal=float(folio.subtotal),
+        tax_total=float(folio.tax_total),
+        grand_total=float(folio.grand_total),
+        paid_amount=float(folio.paid_amount),
+        balance_due=float(folio.balance_due),
+        refund_due=float(refund_due(folio)),
+        discount_amount=float(folio.discount_amount or 0),
+        line_items=items,
+        payments=payments,
     )
 
 
 @strawberry.type
 class OperationsQuery:
     @strawberry.field
+    @booking_errors
     async def operations_board(
         self,
         info: Info,
@@ -120,7 +192,7 @@ class OperationsQuery:
     ) -> OperationsBoardPayload:
         """Fetch daily operations board grouped by building and floor."""
         ctx = get_auth_context(info)
-        target_date = datetime.strptime(date_str, "%Y-%m-%d").date()
+        target_date = require_iso_date(date_str, "date_str")
 
         async with AsyncSessionLocal() as session:
             raw = await get_operations_board(
@@ -153,7 +225,8 @@ class OperationsQuery:
                     category_name=r["category_name"],
                     effective_price=float(r["effective_price"]),
                     computed_status=r["computed_status"],
-                    active_reservation=map_reservation(r["active_reservation"]) if r["active_reservation"] else None,
+                    room_status=r["room"].status,
+                    active_reservation=map_reservation(r["active_reservation"], room_number_override=r["room"].room_number) if r["active_reservation"] else None,
                 )
                 for r in raw["rooms_data"]
             ]
@@ -163,10 +236,11 @@ class OperationsQuery:
             return OperationsBoardPayload(date=raw["date"], summary=summary, buildings=buildings, rooms=rooms)
 
     @strawberry.field
+    @booking_errors
     async def operations_kanban(self, info: Info, date_str: str) -> OperationsKanbanPayload:
         """Fetch Kanban daily operational movements."""
         ctx = get_auth_context(info)
-        target_date = datetime.strptime(date_str, "%Y-%m-%d").date()
+        target_date = require_iso_date(date_str, "date_str")
 
         async with AsyncSessionLocal() as session:
             raw = await get_operations_kanban(session, ctx.client_id, ctx.outlet_id, target_date)
@@ -196,14 +270,22 @@ class OperationsQuery:
                     floor_id=int(rm.floor_id),
                     building_id=int(rm.floor.building_id) if rm.floor and rm.floor.building_id else None,
                     category_name=rm.category.name if rm.category else "Standard",
-                    effective_price=float(rm.category.base_price) if rm.category else 0.0,
+                    effective_price=float(rm.custom_price) if rm.custom_price is not None else (float(rm.category.base_price) if rm.category else 0.0),
                     computed_status=rm.status,
+                    room_status=rm.status,
                     active_reservation=None,
                 )
                 for rm in raw["rooms"]
             ]
 
-            reservations = [map_reservation(r) for r in raw["reservations"]]
+            room_num_by_id = {int(rm.id): rm.room_number for rm in raw["rooms"]}
+            reservations = [
+                map_reservation(
+                    r,
+                    room_number_override=room_num_by_id.get(int(r.room_id)) if r.room_id else None,
+                )
+                for r in raw["reservations"]
+            ]
 
             return OperationsTapeChartPayload(
                 start_date=raw["start_date"],
@@ -213,12 +295,26 @@ class OperationsQuery:
             )
 
     @strawberry.field
-    async def housekeeping_board(self, info: Info, floor_id: Optional[int] = None) -> HousekeepingBoardPayload:
-        """Fetch rooms organized by cleaning & maintenance status."""
+    async def housekeeping_board(
+        self,
+        info: Info,
+        floor_id: Optional[int] = None,
+        status_filter: Optional[str] = None,
+        date_str: Optional[str] = None,
+    ) -> HousekeepingBoardPayload:
+        """Fetch rooms organized by cleaning & maintenance status with floor, status & date filters."""
         ctx = get_auth_context(info)
+        target_date = parse_iso_date(date_str, "date_str") if date_str else None
 
         async with AsyncSessionLocal() as session:
-            raw = await get_housekeeping_board(session, ctx.client_id, ctx.outlet_id, floor_id)
+            raw = await get_housekeeping_board(
+                session,
+                ctx.client_id,
+                ctx.outlet_id,
+                floor_id=floor_id,
+                status_filter=status_filter,
+                target_date=target_date,
+            )
             tasks = [
                 HousekeepingTaskType(
                     id=int(t.id),
@@ -235,10 +331,10 @@ class OperationsQuery:
             ]
 
             return HousekeepingBoardPayload(
-                dirty_count=len(raw["dirty_rooms"]),
-                clean_count=len(raw["clean_rooms"]),
-                occupied_count=len(raw["occupied_rooms"]),
-                ooo_count=len(raw["ooo_rooms"]),
+                dirty_count=raw["dirty_count"],
+                clean_count=raw["clean_count"],
+                occupied_count=raw["occupied_count"],
+                ooo_count=raw["ooo_count"],
                 tasks=tasks,
             )
 
@@ -266,47 +362,7 @@ class OperationsQuery:
             if not folio:
                 return None
 
-            items = [
-                FolioLineItemType(
-                    id=int(i.id),
-                    charge_category=i.charge_category,
-                    description=i.description,
-                    unit_price=float(i.unit_price),
-                    quantity=int(i.quantity),
-                    tax_rate=float(i.tax_rate),
-                    tax_amount=float(i.tax_amount),
-                    total_amount=float(i.total_amount),
-                    posted_at=i.posted_at.isoformat(),
-                )
-                for i in folio.line_items
-            ]
-
-            payments = [
-                FolioPaymentType(
-                    id=int(p.id),
-                    amount=float(p.amount),
-                    payment_method=p.payment_method,
-                    transaction_ref=p.transaction_ref,
-                    status=p.status,
-                    receipt_number=p.receipt_number,
-                    payment_date=p.payment_date.isoformat(),
-                )
-                for p in folio.payments
-            ]
-
-            return GuestFolioType(
-                id=int(folio.id),
-                folio_number=folio.folio_number,
-                reservation_id=int(folio.reservation_id),
-                status=folio.status,
-                subtotal=float(folio.subtotal),
-                tax_total=float(folio.tax_total),
-                grand_total=float(folio.grand_total),
-                paid_amount=float(folio.paid_amount),
-                balance_due=float(folio.balance_due),
-                line_items=items,
-                payments=payments,
-            )
+            return map_folio(folio)
 
     @strawberry.field
     async def lookup_guest_by_phone(self, info: Info, phone: str) -> Optional[GuestType]:
@@ -402,6 +458,7 @@ class OperationsQuery:
             return [map_reservation(r) for r in items]
 
     @strawberry.field
+    @booking_errors
     async def category_availability(
         self,
         info: Info,
@@ -410,8 +467,10 @@ class OperationsQuery:
     ) -> List[CategoryAvailabilityType]:
         """Returns live category-level available room counts for the given date range."""
         ctx = get_auth_context(info)
-        c_in = datetime.strptime(check_in_date, "%Y-%m-%d").date()
-        c_out = datetime.strptime(check_out_date, "%Y-%m-%d").date()
+        c_in = require_iso_date(check_in_date, "check_in_date")
+        c_out = require_iso_date(check_out_date, "check_out_date")
+        if c_out <= c_in:
+            raise ValueError("Check-out date must be after check-in date.")
         async with AsyncSessionLocal() as session:
             rows = await get_category_availability(
                 session,
@@ -435,7 +494,7 @@ class OperationsQuery:
     ) -> ReservationsPagePayload:
         """Returns paginated property reservations plus date-scoped KPI totals."""
         ctx = get_auth_context(info)
-        target_date = datetime.strptime(date_str, "%Y-%m-%d").date() if date_str else None
+        target_date = parse_iso_date(date_str, "date_str")
         async with AsyncSessionLocal() as session:
             data = await get_reservations_page(
                 session,
@@ -458,4 +517,77 @@ class OperationsQuery:
                 unassigned_count=data["unassigned_count"],
                 arriving_today_count=data["arriving_today_count"],
                 checked_in_count=data["checked_in_count"],
+                overstay_count=data["overstay_count"],
             )
+
+    @strawberry.field
+    @booking_errors
+    async def available_rooms(
+        self,
+        info: Info,
+        check_in_date: str,
+        check_out_date: str,
+        category_id: Optional[int] = None,
+        exclude_reservation_id: Optional[int] = None,
+    ) -> List[AvailableRoomType]:
+        """Authoritative per-room availability for the complete stay (check-in inclusive, check-out exclusive)."""
+        ctx = get_auth_context(info)
+        c_in = require_iso_date(check_in_date, "check_in_date")
+        c_out = require_iso_date(check_out_date, "check_out_date")
+        if c_out <= c_in:
+            raise ValueError("Check-out date must be after check-in date.")
+        async with AsyncSessionLocal() as session:
+            rows = await get_available_rooms(
+                session, ctx.client_id, ctx.outlet_id, c_in, c_out, category_id, exclude_reservation_id
+            )
+            return [AvailableRoomType(**r) for r in rows]
+
+    @strawberry.field
+    @booking_errors
+    async def room_change_quote(self, info: Info, reservation_id: int, new_room_id: int) -> RoomChangeQuoteType:
+        """Price impact preview for moving a reservation to another room (category upgrade/downgrade)."""
+        ctx = get_auth_context(info)
+        async with AsyncSessionLocal() as session:
+            q = await get_room_change_quote(session, ctx.client_id, ctx.outlet_id, reservation_id, new_room_id)
+            return RoomChangeQuoteType(
+                **{k: (float(v) if k in ("current_rate", "new_rate", "current_total", "new_total", "difference") else v)
+                   for k, v in q.items()}
+            )
+
+    @strawberry.field
+    async def reservation_history(self, info: Info, reservation_id: int) -> List[ReservationAuditEntryType]:
+        """Chronological audit trail for one reservation (and its folio payments)."""
+        ctx = get_auth_context(info)
+        async with AsyncSessionLocal() as session:
+            res = await session.get(Reservation, reservation_id)
+            if not res or res.client_id != ctx.client_id or res.outlet_id != ctx.outlet_id:
+                return []
+            folio_ids = (
+                await session.execute(select(GuestFolio.id).where(GuestFolio.reservation_id == reservation_id))
+            ).scalars().all()
+            stmt = (
+                select(OperationalAuditLog, User.name)
+                .outerjoin(User, User.id == OperationalAuditLog.performed_by_user_id)
+                .where(
+                    OperationalAuditLog.outlet_id == ctx.outlet_id,
+                    or_(
+                        and_(OperationalAuditLog.entity_type == "RESERVATION", OperationalAuditLog.entity_id == reservation_id),
+                        and_(OperationalAuditLog.entity_type == "FOLIO", OperationalAuditLog.entity_id.in_(folio_ids or [-1])),
+                    ),
+                )
+                .order_by(OperationalAuditLog.created_at, OperationalAuditLog.id)
+            )
+            rows = (await session.execute(stmt)).all()
+            return [
+                ReservationAuditEntryType(
+                    id=int(log.id),
+                    action=log.action,
+                    notes=log.notes,
+                    old_state=log.old_state,
+                    new_state=log.new_state,
+                    performed_by_user_id=int(log.performed_by_user_id) if log.performed_by_user_id else None,
+                    performed_by_name=name,
+                    created_at=log.created_at.isoformat() if log.created_at else "",
+                )
+                for log, name in rows
+            ]

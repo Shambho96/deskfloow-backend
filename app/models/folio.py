@@ -105,7 +105,6 @@ class FolioLineItem(Base):
     folio: Mapped["GuestFolio"] = relationship("GuestFolio", back_populates="line_items")
 
     __table_args__ = (Index("ix_folio_line_items_client_outlet_posted", "client_id", "outlet_id", "posted_at"),)
-    __table_args__ = (Index("ix_folio_line_items_client_outlet_posted", "client_id", "outlet_id", "posted_at"),)
 
 
 class FolioPayment(Base):

@@ -47,14 +47,7 @@ async def lifespan(app: FastAPI):
     print(f"[INFO] Starting {settings.APP_NAME} in {settings.ENVIRONMENT} mode...")
     await check_database_connection(abort_on_fail=False)
 
-    # Auto-migrate newly introduced schema columns
-    try:
-        async with engine.begin() as conn:
-            await conn.execute(text("ALTER TABLE reservations ADD COLUMN IF NOT EXISTS purpose_of_visit VARCHAR(50);"))
-            await conn.execute(text("ALTER TABLE guests ADD COLUMN IF NOT EXISTS purpose_of_visit VARCHAR(50);"))
-            print("[INFO] Database schema verified: purpose_of_visit columns present.")
-    except Exception as e:
-        print(f"[WARN] Failed to verify purpose_of_visit columns on startup: {e}")
+    # Schema changes are managed exclusively by Alembic (BUG-21). Run: alembic upgrade head
 
     keepalive_task = None
     if settings.ENVIRONMENT == "development":

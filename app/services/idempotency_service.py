@@ -1,11 +1,32 @@
 import hashlib
 import json
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional, Tuple, Any
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, and_
+from sqlalchemy import select, and_, delete, update
 from sqlalchemy.exc import IntegrityError
 from app.models.idempotency import IdempotencyKey
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _aware(value: datetime) -> datetime:
+    """SQLite returns naive datetimes; PostgreSQL TIMESTAMPTZ returns aware ones. Normalize to aware UTC."""
+    return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+
+
+async def purge_expired_idempotency_keys(session: AsyncSession) -> int:
+    """Deletes expired, completed/failed idempotency records (RISK-07 cleanup). Returns rows removed."""
+    result = await session.execute(
+        delete(IdempotencyKey).where(
+            IdempotencyKey.expires_at < _utc_now(),
+            IdempotencyKey.status.in_(["COMPLETED", "FAILED"]),
+        )
+    )
+    await session.commit()
+    return int(result.rowcount or 0)
 
 
 def compute_payload_hash(payload: Any) -> str:
@@ -58,7 +79,7 @@ async def check_or_lock_idempotency(
                     endpoint=endpoint,
                     request_hash=current_hash,
                     status="PROCESSING",
-                    expires_at=datetime.utcnow() + timedelta(hours=48),
+                    expires_at=_utc_now() + timedelta(hours=48),
                 )
                 session.add(new_record)
                 await session.flush()
@@ -69,17 +90,18 @@ async def check_or_lock_idempotency(
             if not record:
                 raise RuntimeError(f"An identical request with key '{key}' is currently being processed. Please wait.")
 
-    # Validate endpoint & payload integrity
-    if record.endpoint != endpoint or record.request_hash != current_hash:
-        raise ValueError(f"Idempotency Key '{key}' was previously used with a different request payload.")
-
-    if record.expires_at and record.expires_at < datetime.utcnow():
+    if record.expires_at and _aware(record.expires_at) < _utc_now():
+        record.endpoint = endpoint
         record.request_hash = current_hash
         record.status = "PROCESSING"
         record.response_body = None
-        record.expires_at = datetime.utcnow() + timedelta(hours=48)
+        record.expires_at = _utc_now() + timedelta(hours=48)
         await session.flush()
         return None, True
+
+    # Validate endpoint & payload integrity
+    if record.endpoint != endpoint or record.request_hash != current_hash:
+        raise ValueError(f"Idempotency Key '{key}' was previously used with a different request payload.")
 
     if record.status == "PROCESSING":
         raise RuntimeError(f"An identical request with key '{key}' is currently being processed. Please wait.")
@@ -95,20 +117,22 @@ async def finalize_idempotency(
     response_code: int,
     response_body: dict,
 ) -> None:
-    """Marks the idempotency record as COMPLETED and stores serialized response."""
+    """Marks the idempotency record as COMPLETED and stores serialized response in a single UPDATE."""
     if not key or not key.strip():
         return
 
-    stmt = select(IdempotencyKey).where(
-        and_(
-            IdempotencyKey.client_id == client_id,
-            IdempotencyKey.idempotency_key == key.strip(),
+    await session.execute(
+        update(IdempotencyKey)
+        .where(
+            and_(
+                IdempotencyKey.client_id == client_id,
+                IdempotencyKey.idempotency_key == key.strip(),
+            )
+        )
+        .values(
+            status="COMPLETED",
+            response_code=response_code,
+            response_body=response_body,
         )
     )
-    result = await session.execute(stmt)
-    record = result.scalars().first()
-    if record:
-        record.status = "COMPLETED"
-        record.response_code = response_code
-        record.response_body = response_body
-        await session.flush()
+    await session.flush()
