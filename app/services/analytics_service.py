@@ -387,14 +387,10 @@ async def get_dashboard_analytics(
 
     total_retention_guests = new_guests_count + repeat_guests_count
     new_guests_pct = (
-        round((new_guests_count / total_retention_guests) * 100.0, 1)
-        if total_retention_guests > 0
-        else 0.0
+        round((new_guests_count / total_retention_guests) * 100.0, 1) if total_retention_guests > 0 else 0.0
     )
     repeat_guests_pct = (
-        round((repeat_guests_count / total_retention_guests) * 100.0, 1)
-        if total_retention_guests > 0
-        else 0.0
+        round((repeat_guests_count / total_retention_guests) * 100.0, 1) if total_retention_guests > 0 else 0.0
     )
 
     # Return complete aggregated payload
