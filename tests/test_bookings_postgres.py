@@ -5,6 +5,7 @@ Run against a disposable local PostgreSQL test database:
 
 Skipped cleanly when TEST_DATABASE_URL is not set (never falsely marked as passed on SQLite).
 """
+
 import asyncio
 import os
 import subprocess
@@ -93,45 +94,135 @@ async def _seed_pg():
 
     async with AsyncSessionLocal() as s:
         s.add_all([Client(id=CLIENT_ID, name="Grand Palace"), Client(id=OTHER_CLIENT_ID, name="Rival")])
-        s.add_all([
-            Outlet(id=OUTLET_ID, client_id=CLIENT_ID, name="Main", city="Pune", phone="+912024000001"),
-            Outlet(id=OTHER_OUTLET_ID, client_id=OTHER_CLIENT_ID, name="Other", city="Goa", phone="+918322400002"),
-        ])
+        s.add_all(
+            [
+                Outlet(id=OUTLET_ID, client_id=CLIENT_ID, name="Main", city="Pune", phone="+912024000001"),
+                Outlet(id=OTHER_OUTLET_ID, client_id=OTHER_CLIENT_ID, name="Other", city="Goa", phone="+918322400002"),
+            ]
+        )
         for uid, cid, role, email, ph in [
             (OWNER_ID, CLIENT_ID, "OWNER", "owner@test.local", "+919800000001"),
             (MANAGER_ID, CLIENT_ID, "MANAGER", "mgr@test.local", "+919800000002"),
             (STAFF_ID, CLIENT_ID, "STAFF", "staff@test.local", "+919800000003"),
             (OTHER_USER_ID, OTHER_CLIENT_ID, "OWNER", "rival@test.local", "+919800000004"),
         ]:
-            s.add(User(
-                id=uid, client_id=cid, name=role, email=email, password_hash=hash_password("Pass@123"),
-                phone_encrypted=encrypt_phone(ph), phone_hash=hash_phone_blind(ph),
-                role=role, can_login=(role != "STAFF"), is_active=True,
-            ))
-        s.add_all([
-            UserClientOutletMapping(id=1, user_id=OWNER_ID, client_id=CLIENT_ID, outlet_id=OUTLET_ID, is_primary=True),
-            UserClientOutletMapping(id=2, user_id=MANAGER_ID, client_id=CLIENT_ID, outlet_id=OUTLET_ID, is_primary=True),
-            UserClientOutletMapping(id=3, user_id=OTHER_USER_ID, client_id=OTHER_CLIENT_ID, outlet_id=OTHER_OUTLET_ID, is_primary=True),
-        ])
-        s.add_all([
-            Floor(id=1, client_id=CLIENT_ID, outlet_id=OUTLET_ID, floor_number=1, name="F1"),
-            Floor(id=2, client_id=OTHER_CLIENT_ID, outlet_id=OTHER_OUTLET_ID, floor_number=1, name="F1"),
-        ])
-        s.add_all([
-            RoomCategory(id=DELUXE, client_id=CLIENT_ID, outlet_id=OUTLET_ID, name="Deluxe", code="DLX",
-                         base_price=Decimal("3000.00"), max_adults=2, max_children=1),
-            RoomCategory(id=SUITE, client_id=CLIENT_ID, outlet_id=OUTLET_ID, name="Suite", code="STE",
-                         base_price=Decimal("8000.00"), max_adults=4, max_children=2),
-            RoomCategory(id=99, client_id=OTHER_CLIENT_ID, outlet_id=OTHER_OUTLET_ID, name="RivalStd", code="RVS",
-                         base_price=Decimal("2500.00"), max_adults=2, max_children=0),
-        ])
-        s.add_all([
-            Room(id=R101, client_id=CLIENT_ID, outlet_id=OUTLET_ID, floor_id=1, category_id=DELUXE, room_number="101", status="AVAILABLE"),
-            Room(id=R102, client_id=CLIENT_ID, outlet_id=OUTLET_ID, floor_id=1, category_id=DELUXE, room_number="102", status="AVAILABLE", custom_price=Decimal("3500.00")),
-            Room(id=R103, client_id=CLIENT_ID, outlet_id=OUTLET_ID, floor_id=1, category_id=DELUXE, room_number="103", status="MAINTENANCE"),
-            Room(id=R201, client_id=CLIENT_ID, outlet_id=OUTLET_ID, floor_id=1, category_id=SUITE, room_number="201", status="AVAILABLE"),
-            Room(id=R901, client_id=OTHER_CLIENT_ID, outlet_id=OTHER_OUTLET_ID, floor_id=2, category_id=99, room_number="901", status="AVAILABLE"),
-        ])
+            s.add(
+                User(
+                    id=uid,
+                    client_id=cid,
+                    name=role,
+                    email=email,
+                    password_hash=hash_password("Pass@123"),
+                    phone_encrypted=encrypt_phone(ph),
+                    phone_hash=hash_phone_blind(ph),
+                    role=role,
+                    can_login=(role != "STAFF"),
+                    is_active=True,
+                )
+            )
+        s.add_all(
+            [
+                UserClientOutletMapping(
+                    id=1, user_id=OWNER_ID, client_id=CLIENT_ID, outlet_id=OUTLET_ID, is_primary=True
+                ),
+                UserClientOutletMapping(
+                    id=2, user_id=MANAGER_ID, client_id=CLIENT_ID, outlet_id=OUTLET_ID, is_primary=True
+                ),
+                UserClientOutletMapping(
+                    id=3, user_id=OTHER_USER_ID, client_id=OTHER_CLIENT_ID, outlet_id=OTHER_OUTLET_ID, is_primary=True
+                ),
+            ]
+        )
+        s.add_all(
+            [
+                Floor(id=1, client_id=CLIENT_ID, outlet_id=OUTLET_ID, floor_number=1, name="F1"),
+                Floor(id=2, client_id=OTHER_CLIENT_ID, outlet_id=OTHER_OUTLET_ID, floor_number=1, name="F1"),
+            ]
+        )
+        s.add_all(
+            [
+                RoomCategory(
+                    id=DELUXE,
+                    client_id=CLIENT_ID,
+                    outlet_id=OUTLET_ID,
+                    name="Deluxe",
+                    code="DLX",
+                    base_price=Decimal("3000.00"),
+                    max_adults=2,
+                    max_children=1,
+                ),
+                RoomCategory(
+                    id=SUITE,
+                    client_id=CLIENT_ID,
+                    outlet_id=OUTLET_ID,
+                    name="Suite",
+                    code="STE",
+                    base_price=Decimal("8000.00"),
+                    max_adults=4,
+                    max_children=2,
+                ),
+                RoomCategory(
+                    id=99,
+                    client_id=OTHER_CLIENT_ID,
+                    outlet_id=OTHER_OUTLET_ID,
+                    name="RivalStd",
+                    code="RVS",
+                    base_price=Decimal("2500.00"),
+                    max_adults=2,
+                    max_children=0,
+                ),
+            ]
+        )
+        s.add_all(
+            [
+                Room(
+                    id=R101,
+                    client_id=CLIENT_ID,
+                    outlet_id=OUTLET_ID,
+                    floor_id=1,
+                    category_id=DELUXE,
+                    room_number="101",
+                    status="AVAILABLE",
+                ),
+                Room(
+                    id=R102,
+                    client_id=CLIENT_ID,
+                    outlet_id=OUTLET_ID,
+                    floor_id=1,
+                    category_id=DELUXE,
+                    room_number="102",
+                    status="AVAILABLE",
+                    custom_price=Decimal("3500.00"),
+                ),
+                Room(
+                    id=R103,
+                    client_id=CLIENT_ID,
+                    outlet_id=OUTLET_ID,
+                    floor_id=1,
+                    category_id=DELUXE,
+                    room_number="103",
+                    status="MAINTENANCE",
+                ),
+                Room(
+                    id=R201,
+                    client_id=CLIENT_ID,
+                    outlet_id=OUTLET_ID,
+                    floor_id=1,
+                    category_id=SUITE,
+                    room_number="201",
+                    status="AVAILABLE",
+                ),
+                Room(
+                    id=R901,
+                    client_id=OTHER_CLIENT_ID,
+                    outlet_id=OTHER_OUTLET_ID,
+                    floor_id=2,
+                    category_id=99,
+                    room_number="901",
+                    status="AVAILABLE",
+                ),
+            ]
+        )
         await s.commit()
 
 
@@ -148,21 +239,23 @@ async def test_pg_exclusion_constraint_blocks_overlap_and_releases_on_early_chec
     )
     # Direct SQL overlapping active row MUST fail with excl_reservations_room_daterange
     async with AsyncSessionLocal() as s:
-        s.add(Reservation(
-            client_id=CLIENT_ID,
-            outlet_id=OUTLET_ID,
-            guest_id=res.guest_id,
-            category_id=DELUXE,
-            room_id=R101,
-            reservation_code="PGEX0001",
-            check_in_date=d(1),
-            check_out_date=d(3),
-            status="RESERVED",
-            rate_per_night=Decimal("3000.00"),
-            total_room_charges=Decimal("6000.00"),
-            tax_amount=Decimal("720.00"),
-            grand_total=Decimal("6720.00"),
-        ))
+        s.add(
+            Reservation(
+                client_id=CLIENT_ID,
+                outlet_id=OUTLET_ID,
+                guest_id=res.guest_id,
+                category_id=DELUXE,
+                room_id=R101,
+                reservation_code="PGEX0001",
+                check_in_date=d(1),
+                check_out_date=d(3),
+                status="RESERVED",
+                rate_per_night=Decimal("3000.00"),
+                total_room_charges=Decimal("6000.00"),
+                tax_amount=Decimal("720.00"),
+                grand_total=Decimal("6720.00"),
+            )
+        )
         with pytest.raises(IntegrityError) as ei:
             await s.commit()
         assert "excl_reservations_room_daterange" in str(ei.value)
@@ -187,6 +280,7 @@ async def test_pg_exclusion_constraint_blocks_overlap_and_releases_on_early_chec
 @pytest.mark.asyncio
 async def test_pg_concurrent_same_room_double_booking_race():
     """5 concurrent bookings targeting the exact same room and dates -> strictly 1 succeeds, 4 fail cleanly."""
+
     async def attempt(i: int):
         try:
             res = await call(
@@ -216,6 +310,7 @@ async def test_pg_concurrent_same_room_double_booking_race():
 @pytest.mark.asyncio
 async def test_pg_concurrent_category_pool_overbooking_race():
     """Deluxe has 2 bookable rooms (101, 102; 103 is MAINTENANCE). 4 concurrent pool bookings -> strictly 2 succeed."""
+
     async def attempt(i: int):
         try:
             res = await call(
@@ -299,8 +394,12 @@ async def test_pg_alembic_downgrade_and_upgrade_roundtrip():
     env["DATABASE_URL"] = os.environ["TEST_DATABASE_URL"]
     root = os.path.dirname(os.path.dirname(__file__))
 
-    down = subprocess.run([sys.executable, "-m", "alembic", "downgrade", "-1"], cwd=root, env=env, capture_output=True, text=True)
+    down = subprocess.run(
+        [sys.executable, "-m", "alembic", "downgrade", "-1"], cwd=root, env=env, capture_output=True, text=True
+    )
     assert down.returncode == 0, f"Downgrade failed:\n{down.stdout}\n{down.stderr}"
 
-    up = subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"], cwd=root, env=env, capture_output=True, text=True)
+    up = subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "head"], cwd=root, env=env, capture_output=True, text=True
+    )
     assert up.returncode == 0, f"Re-upgrade failed:\n{up.stdout}\n{up.stderr}"

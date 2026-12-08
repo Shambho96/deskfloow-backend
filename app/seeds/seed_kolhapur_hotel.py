@@ -186,23 +186,145 @@ BUILDING_SPECS = [
 
 CATEGORY_SPECS = [
     ("Standard Single", "STD-S", Decimal("1500.00"), 1, 0, "Wi-Fi, Air Conditioning, LED TV, Work Desk, Room Service"),
-    ("Standard Double", "STD-D", Decimal("2000.00"), 2, 1, "Wi-Fi, Air Conditioning, Smart TV, Tea/Coffee Maker, Room Service"),
-    ("Deluxe Room", "DLX", Decimal("2800.00"), 2, 1, "Wi-Fi, Air Conditioning, Smart TV, Breakfast Included, Mini Fridge, Room Service"),
-    ("Super Deluxe Room", "SDLX", Decimal("3500.00"), 2, 2, "Wi-Fi, Air Conditioning, Smart TV, Breakfast, Balcony, Bathtub, Laundry Service"),
-    ("Premium Room", "PRM", Decimal("4200.00"), 3, 1, "Wi-Fi, AC, 50-inch Smart TV, Breakfast, Pool Access, Gym Access, Espresso Machine"),
-    ("Executive Room", "EXEC", Decimal("5000.00"), 3, 1, "High-Speed Wi-Fi, AC, Smart TV, Executive Lounge, Breakfast, Express Laundry, Work Station"),
-    ("Family Room", "FAM", Decimal("5500.00"), 4, 2, "Wi-Fi, Dual AC, 2 Queen Beds, Breakfast, Kids Welcome Kit, Balcony, Parking"),
-    ("Junior Suite", "JSTE", Decimal("7000.00"), 3, 2, "Wi-Fi, AC, Living Area, Breakfast, Pool & Gym Access, Minibar, Rain Shower"),
-    ("Presidential Suite", "PSTE", Decimal("12000.00"), 4, 2, "Wi-Fi, AC, Master Living & Dining, Private Jacuzzi, Butler Service, Airport Transfer, All-Day Lounge"),
+    (
+        "Standard Double",
+        "STD-D",
+        Decimal("2000.00"),
+        2,
+        1,
+        "Wi-Fi, Air Conditioning, Smart TV, Tea/Coffee Maker, Room Service",
+    ),
+    (
+        "Deluxe Room",
+        "DLX",
+        Decimal("2800.00"),
+        2,
+        1,
+        "Wi-Fi, Air Conditioning, Smart TV, Breakfast Included, Mini Fridge, Room Service",
+    ),
+    (
+        "Super Deluxe Room",
+        "SDLX",
+        Decimal("3500.00"),
+        2,
+        2,
+        "Wi-Fi, Air Conditioning, Smart TV, Breakfast, Balcony, Bathtub, Laundry Service",
+    ),
+    (
+        "Premium Room",
+        "PRM",
+        Decimal("4200.00"),
+        3,
+        1,
+        "Wi-Fi, AC, 50-inch Smart TV, Breakfast, Pool Access, Gym Access, Espresso Machine",
+    ),
+    (
+        "Executive Room",
+        "EXEC",
+        Decimal("5000.00"),
+        3,
+        1,
+        "High-Speed Wi-Fi, AC, Smart TV, Executive Lounge, Breakfast, Express Laundry, Work Station",
+    ),
+    (
+        "Family Room",
+        "FAM",
+        Decimal("5500.00"),
+        4,
+        2,
+        "Wi-Fi, Dual AC, 2 Queen Beds, Breakfast, Kids Welcome Kit, Balcony, Parking",
+    ),
+    (
+        "Junior Suite",
+        "JSTE",
+        Decimal("7000.00"),
+        3,
+        2,
+        "Wi-Fi, AC, Living Area, Breakfast, Pool & Gym Access, Minibar, Rain Shower",
+    ),
+    (
+        "Presidential Suite",
+        "PSTE",
+        Decimal("12000.00"),
+        4,
+        2,
+        "Wi-Fi, AC, Master Living & Dining, Private Jacuzzi, Butler Service, Airport Transfer, All-Day Lounge",
+    ),
 ]
 
 UTILITY_SPECS = [
-    ("Panchganga Infinity Pool", "POOL", "OPEN", "Garden Wing Building — Pool Wing", 0, 45, "06:00 AM - 09:30 PM", False, None, "Towel Service, Poolside Cafe, Lifeguard"),
-    ("Sahyadri Wellness Spa & Gym", "GYM", "OPEN", "Garden Wing Building — Garden Wing", 0, 25, "05:30 AM - 10:00 PM", False, None, "Cardio Zone, Steam Room, Ayurvedic Massage"),
-    ("Chhatrapati Maharaja Banquet Hall", "BANQUET", "OPEN", "Main Building — East Wing", 0, 350, "08:00 AM - 11:30 PM", True, Decimal("45000.00"), "Stage Lighting, Audio System, Catering Kitchen, Valet"),
-    ("Kolhapur Executive Conference Suite", "CONFERENCE", "OPEN", "Executive Tower — North Wing", 1, 60, "07:00 AM - 09:00 PM", True, Decimal("18000.00"), "4K Projector, High-Speed Fiber, Video Conferencing, Tea Bar"),
-    ("Rankala Sky Lounge", "LOUNGE", "CLEANING", "Executive Tower — South Wing", 4, 80, "05:00 PM - 11:30 PM", False, None, "Panoramic City View, Live Music, Mocktail Bar"),
-    ("Basement Valet Parking", "PARKING", "OPEN", "Main Building — West Wing", 0, 120, "24 Hours", False, None, "EV Charging, CCTV Security, 24x7 Valet"),
+    (
+        "Panchganga Infinity Pool",
+        "POOL",
+        "OPEN",
+        "Garden Wing Building — Pool Wing",
+        0,
+        45,
+        "06:00 AM - 09:30 PM",
+        False,
+        None,
+        "Towel Service, Poolside Cafe, Lifeguard",
+    ),
+    (
+        "Sahyadri Wellness Spa & Gym",
+        "GYM",
+        "OPEN",
+        "Garden Wing Building — Garden Wing",
+        0,
+        25,
+        "05:30 AM - 10:00 PM",
+        False,
+        None,
+        "Cardio Zone, Steam Room, Ayurvedic Massage",
+    ),
+    (
+        "Chhatrapati Maharaja Banquet Hall",
+        "BANQUET",
+        "OPEN",
+        "Main Building — East Wing",
+        0,
+        350,
+        "08:00 AM - 11:30 PM",
+        True,
+        Decimal("45000.00"),
+        "Stage Lighting, Audio System, Catering Kitchen, Valet",
+    ),
+    (
+        "Kolhapur Executive Conference Suite",
+        "CONFERENCE",
+        "OPEN",
+        "Executive Tower — North Wing",
+        1,
+        60,
+        "07:00 AM - 09:00 PM",
+        True,
+        Decimal("18000.00"),
+        "4K Projector, High-Speed Fiber, Video Conferencing, Tea Bar",
+    ),
+    (
+        "Rankala Sky Lounge",
+        "LOUNGE",
+        "CLEANING",
+        "Executive Tower — South Wing",
+        4,
+        80,
+        "05:00 PM - 11:30 PM",
+        False,
+        None,
+        "Panoramic City View, Live Music, Mocktail Bar",
+    ),
+    (
+        "Basement Valet Parking",
+        "PARKING",
+        "OPEN",
+        "Main Building — West Wing",
+        0,
+        120,
+        "24 Hours",
+        False,
+        None,
+        "EV Charging, CCTV Security, 24x7 Valet",
+    ),
 ]
 
 SPECIAL_REQUEST_SPECS = [
@@ -228,29 +350,173 @@ GUEST_TAG_SPECS = [
 ]
 
 LOYALTY_TIER_SPECS = [
-    ("BRONZE", "Bronze Member", Decimal("0.00"), 0, Decimal("0.00"), "slate", ["Complimentary Wi-Fi", "Welcome Drink"], 1),
-    ("SILVER", "Silver Member", Decimal("15000.00"), 2, Decimal("5.00"), "blue", ["5% Room Discount", "Late Checkout (1 PM)", "Priority Check-In"], 2),
-    ("GOLD", "Gold Member", Decimal("40000.00"), 5, Decimal("10.00"), "amber", ["10% Room Discount", "Complimentary Breakfast", "Free Room Upgrade (Subject to Availability)"], 3),
-    ("PLATINUM", "Platinum Elite", Decimal("85000.00"), 10, Decimal("15.00"), "primary", ["15% Room Discount", "Airport Transfer", "Executive Lounge Access", "Guaranteed Early Check-In"], 4),
+    (
+        "BRONZE",
+        "Bronze Member",
+        Decimal("0.00"),
+        0,
+        Decimal("0.00"),
+        "slate",
+        ["Complimentary Wi-Fi", "Welcome Drink"],
+        1,
+    ),
+    (
+        "SILVER",
+        "Silver Member",
+        Decimal("15000.00"),
+        2,
+        Decimal("5.00"),
+        "blue",
+        ["5% Room Discount", "Late Checkout (1 PM)", "Priority Check-In"],
+        2,
+    ),
+    (
+        "GOLD",
+        "Gold Member",
+        Decimal("40000.00"),
+        5,
+        Decimal("10.00"),
+        "amber",
+        ["10% Room Discount", "Complimentary Breakfast", "Free Room Upgrade (Subject to Availability)"],
+        3,
+    ),
+    (
+        "PLATINUM",
+        "Platinum Elite",
+        Decimal("85000.00"),
+        10,
+        Decimal("15.00"),
+        "primary",
+        ["15% Room Discount", "Airport Transfer", "Executive Lounge Access", "Guaranteed Early Check-In"],
+        4,
+    ),
 ]
 
 FIRST_NAMES_M = [
-    "Aarav", "Vivaan", "Aditya", "Rohan", "Siddharth", "Pranav", "Nikhil", "Omkar", "Kunal", "Sagar",
-    "Rajesh", "Vikram", "Amit", "Sandeep", "Deepak", "Harsh", "Yash", "Tejas", "Akshay", "Mandar",
-    "Girish", "Chetan", "Abhishek", "Mayur", "Tushar", "Swapnil", "Shubham", "Aniket", "Varun", "Karan",
-    "Arjun", "Dev", "Rishi", "Manish", "Pankaj", "Milind", "Sameer", "Ashish", "Hemant", "Gaurav",
+    "Aarav",
+    "Vivaan",
+    "Aditya",
+    "Rohan",
+    "Siddharth",
+    "Pranav",
+    "Nikhil",
+    "Omkar",
+    "Kunal",
+    "Sagar",
+    "Rajesh",
+    "Vikram",
+    "Amit",
+    "Sandeep",
+    "Deepak",
+    "Harsh",
+    "Yash",
+    "Tejas",
+    "Akshay",
+    "Mandar",
+    "Girish",
+    "Chetan",
+    "Abhishek",
+    "Mayur",
+    "Tushar",
+    "Swapnil",
+    "Shubham",
+    "Aniket",
+    "Varun",
+    "Karan",
+    "Arjun",
+    "Dev",
+    "Rishi",
+    "Manish",
+    "Pankaj",
+    "Milind",
+    "Sameer",
+    "Ashish",
+    "Hemant",
+    "Gaurav",
 ]
 FIRST_NAMES_F = [
-    "Priya", "Ananya", "Neha", "Pooja", "Sneha", "Aditi", "Rutuja", "Sayali", "Pallavi", "Shruti",
-    "Meera", "Kavya", "Divya", "Swati", "Komal", "Gauri", "Madhuri", "Sonali", "Prajakta", "Tejal",
-    "Aishwarya", "Nandini", "Roshni", "Smita", "Archana", "Vaishali", "Rupali", "Shweta", "Bhakti", "Tanvi",
-    "Elena", "Sophia", "Clara", "Hannah", "Maya", "Zara", "Diya", "Isha", "Rhea", "Nisha",
+    "Priya",
+    "Ananya",
+    "Neha",
+    "Pooja",
+    "Sneha",
+    "Aditi",
+    "Rutuja",
+    "Sayali",
+    "Pallavi",
+    "Shruti",
+    "Meera",
+    "Kavya",
+    "Divya",
+    "Swati",
+    "Komal",
+    "Gauri",
+    "Madhuri",
+    "Sonali",
+    "Prajakta",
+    "Tejal",
+    "Aishwarya",
+    "Nandini",
+    "Roshni",
+    "Smita",
+    "Archana",
+    "Vaishali",
+    "Rupali",
+    "Shweta",
+    "Bhakti",
+    "Tanvi",
+    "Elena",
+    "Sophia",
+    "Clara",
+    "Hannah",
+    "Maya",
+    "Zara",
+    "Diya",
+    "Isha",
+    "Rhea",
+    "Nisha",
 ]
 LAST_NAMES = [
-    "Patil", "Kulkarni", "Deshmukh", "Joshi", "Jadhav", "Desai", "Shinde", "Pawar", "Chavan", "More",
-    "Kamble", "Sawant", "Bhosale", "Salunkhe", "Gaikwad", "Mane", "Gokhale", "Apte", "Bhat", "Mehta",
-    "Shah", "Sharma", "Verma", "Nair", "Iyer", "Reddy", "Rao", "Gupta", "Agarwal", "Kapoor",
-    "Malhotra", "Khanna", "Bansal", "Chopra", "Sinha", "Das", "Bose", "Menon", "Pillai", "Kamat",
+    "Patil",
+    "Kulkarni",
+    "Deshmukh",
+    "Joshi",
+    "Jadhav",
+    "Desai",
+    "Shinde",
+    "Pawar",
+    "Chavan",
+    "More",
+    "Kamble",
+    "Sawant",
+    "Bhosale",
+    "Salunkhe",
+    "Gaikwad",
+    "Mane",
+    "Gokhale",
+    "Apte",
+    "Bhat",
+    "Mehta",
+    "Shah",
+    "Sharma",
+    "Verma",
+    "Nair",
+    "Iyer",
+    "Reddy",
+    "Rao",
+    "Gupta",
+    "Agarwal",
+    "Kapoor",
+    "Malhotra",
+    "Khanna",
+    "Bansal",
+    "Chopra",
+    "Sinha",
+    "Das",
+    "Bose",
+    "Menon",
+    "Pillai",
+    "Kamat",
 ]
 CITY_STATE_PAIRS = [
     ("Pune", "Maharashtra", "411001"),
@@ -363,8 +629,10 @@ async def find_demo_tenant(session: AsyncSession) -> Tuple[Optional[Client], Opt
     if not client:
         return None, None
     outlet = (
-        await session.execute(select(Outlet).where(Outlet.client_id == client.id, Outlet.city == OUTLET_CITY))
-    ).scalars().first()
+        (await session.execute(select(Outlet).where(Outlet.client_id == client.id, Outlet.city == OUTLET_CITY)))
+        .scalars()
+        .first()
+    )
     return client, outlet
 
 
@@ -439,7 +707,9 @@ async def cleanup_seeded_outlet_data(session: AsyncSession, outlet_id: int) -> D
                     Reservation.idempotency_key.like("klp-res-%"),
                 )
             )
-        ).scalars().all()
+        )
+        .scalars()
+        .all()
     )
     seeded_folio_ids = list(
         (
@@ -449,7 +719,9 @@ async def cleanup_seeded_outlet_data(session: AsyncSession, outlet_id: int) -> D
                     GuestFolio.reservation_id.in_(seeded_res_ids) if seeded_res_ids else text("false"),
                 )
             )
-        ).scalars().all()
+        )
+        .scalars()
+        .all()
     )
     seeded_bldg_ids = list(
         (
@@ -459,7 +731,9 @@ async def cleanup_seeded_outlet_data(session: AsyncSession, outlet_id: int) -> D
                     Building.name.in_([b["name"] for b in BUILDING_SPECS]),
                 )
             )
-        ).scalars().all()
+        )
+        .scalars()
+        .all()
     )
     seeded_floor_ids = list(
         (
@@ -469,7 +743,9 @@ async def cleanup_seeded_outlet_data(session: AsyncSession, outlet_id: int) -> D
                     Floor.building_id.in_(seeded_bldg_ids) if seeded_bldg_ids else text("false"),
                 )
             )
-        ).scalars().all()
+        )
+        .scalars()
+        .all()
     )
     seeded_room_ids = list(
         (
@@ -479,15 +755,15 @@ async def cleanup_seeded_outlet_data(session: AsyncSession, outlet_id: int) -> D
                     Room.floor_id.in_(seeded_floor_ids) if seeded_floor_ids else text("false"),
                 )
             )
-        ).scalars().all()
+        )
+        .scalars()
+        .all()
     )
     seeded_staff_emails = [s[1] for s in STAFF_SPECS]
     seeded_user_ids = list(
-        (
-            await session.execute(
-                select(User.id).where(User.client_id == cid, User.email.in_(seeded_staff_emails))
-            )
-        ).scalars().all()
+        (await session.execute(select(User.id).where(User.client_id == cid, User.email.in_(seeded_staff_emails))))
+        .scalars()
+        .all()
     )
 
     if seeded_res_ids:
@@ -536,9 +812,7 @@ async def cleanup_seeded_outlet_data(session: AsyncSession, outlet_id: int) -> D
         r = await session.execute(delete(Building).where(Building.id.in_(seeded_bldg_ids)))
         deleted["buildings"] = int(r.rowcount or 0)
     r = await session.execute(
-        delete(RoomCategory).where(
-            RoomCategory.outlet_id == oid, RoomCategory.name.in_([c[0] for c in CATEGORY_SPECS])
-        )
+        delete(RoomCategory).where(RoomCategory.outlet_id == oid, RoomCategory.name.in_([c[0] for c in CATEGORY_SPECS]))
     )
     deleted["room_categories"] = int(r.rowcount or 0)
     r = await session.execute(
@@ -622,18 +896,16 @@ async def seed_kolhapur_hotel(dry_run: bool = False, outlet_id: Optional[int] = 
             await session.flush()
             stats["outlets"]["created"] += 1
 
-        cid, oid, outlet_name = client.id, outlet.id, outlet.name
+        cid, oid = client.id, outlet.id
         hotel_display_name = outlet.name
 
         # 2. Staff & Users (when targeting an existing outlet, reuse its existing OWNER instead of creating a duplicate OWNER)
-        active_staff_specs = (
-            [s for s in STAFF_SPECS if s[3] != "OWNER"] if outlet_id is not None else list(STAFF_SPECS)
-        )
+        active_staff_specs = [s for s in STAFF_SPECS if s[3] != "OWNER"] if outlet_id is not None else list(STAFF_SPECS)
         existing_users = {
             u.email: u
-            for u in (
-                await session.execute(select(User).where(User.email.in_([s[1] for s in active_staff_specs])))
-            ).scalars().all()
+            for u in (await session.execute(select(User).where(User.email.in_([s[1] for s in active_staff_specs]))))
+            .scalars()
+            .all()
         }
         users_by_email: Dict[str, User] = {}
         pw_hash = hash_password(DEMO_PASSWORD)
@@ -666,7 +938,9 @@ async def seed_kolhapur_hotel(dry_run: bool = False, outlet_id: Optional[int] = 
                 await session.execute(
                     select(UserClientOutletMapping.user_id).where(UserClientOutletMapping.outlet_id == oid)
                 )
-            ).scalars().all()
+            )
+            .scalars()
+            .all()
         )
         new_mappings = [
             UserClientOutletMapping(user_id=u.id, client_id=cid, outlet_id=oid, is_primary=True)
@@ -800,8 +1074,7 @@ async def seed_kolhapur_hotel(dry_run: bool = False, outlet_id: Optional[int] = 
             await session.flush()
 
         existing_rooms = {
-            r.room_number: r
-            for r in (await session.execute(select(Room).where(Room.outlet_id == oid))).scalars().all()
+            r.room_number: r for r in (await session.execute(select(Room).where(Room.outlet_id == oid))).scalars().all()
         }
         rooms_by_num: Dict[int, Room] = {}
         all_rooms: List[Room] = []
@@ -830,9 +1103,7 @@ async def seed_kolhapur_hotel(dry_run: bool = False, outlet_id: Optional[int] = 
                     else:
                         cat_name = _category_for_room_number(rnum)
                         cat = categories_by_name[cat_name]
-                        custom_name, custom_price, custom_amen = CUSTOM_ROOM_OVERRIDES.get(
-                            rnum, (None, None, None)
-                        )
+                        custom_name, custom_price, custom_amen = CUSTOM_ROOM_OVERRIDES.get(rnum, (None, None, None))
                         rm = Room(
                             client_id=cid,
                             outlet_id=oid,
@@ -884,7 +1155,10 @@ async def seed_kolhapur_hotel(dry_run: bool = False, outlet_id: Optional[int] = 
 
         # 6. Hotel Special Requests (8), Guest Tags (8), Loyalty Tiers (4) — batch
         existing_reqs = {
-            r.code for r in (await session.execute(select(HotelSpecialRequest).where(HotelSpecialRequest.outlet_id == oid))).scalars().all()
+            r.code
+            for r in (await session.execute(select(HotelSpecialRequest).where(HotelSpecialRequest.outlet_id == oid)))
+            .scalars()
+            .all()
         }
         for code, label, category, chargeable, price, icon, order in SPECIAL_REQUEST_SPECS:
             if code not in existing_reqs:
@@ -905,7 +1179,10 @@ async def seed_kolhapur_hotel(dry_run: bool = False, outlet_id: Optional[int] = 
                 stats["hotel_special_requests"]["created"] += 1
 
         existing_tags = {
-            t.name for t in (await session.execute(select(HotelGuestTag).where(HotelGuestTag.outlet_id == oid))).scalars().all()
+            t.name
+            for t in (await session.execute(select(HotelGuestTag).where(HotelGuestTag.outlet_id == oid)))
+            .scalars()
+            .all()
         }
         for idx_t, (name, color, category, desc) in enumerate(GUEST_TAG_SPECS, start=1):
             if name not in existing_tags:
@@ -924,7 +1201,8 @@ async def seed_kolhapur_hotel(dry_run: bool = False, outlet_id: Optional[int] = 
                 stats["hotel_guest_tags"]["created"] += 1
 
         existing_tiers = {
-            t.tier_code for t in (await session.execute(select(LoyaltyTier).where(LoyaltyTier.outlet_id == oid))).scalars().all()
+            t.tier_code
+            for t in (await session.execute(select(LoyaltyTier).where(LoyaltyTier.outlet_id == oid))).scalars().all()
         }
         for tcode, tname, min_sp, min_st, disc, color, perks, order in LOYALTY_TIER_SPECS:
             if tcode not in existing_tiers:
@@ -947,8 +1225,7 @@ async def seed_kolhapur_hotel(dry_run: bool = False, outlet_id: Optional[int] = 
 
         # 7. Synthetic Guests (160 — single batch lookup + single flush!)
         existing_guests_by_phone = {
-            g.phone: g
-            for g in (await session.execute(select(Guest).where(Guest.client_id == cid))).scalars().all()
+            g.phone: g for g in (await session.execute(select(Guest).where(Guest.client_id == cid))).scalars().all()
         }
         guests: List[Guest] = []
         blacklisted_guests: List[Guest] = []
@@ -973,14 +1250,18 @@ async def seed_kolhapur_hotel(dry_run: bool = False, outlet_id: Optional[int] = 
                     blacklisted_guests.append(g)
                 continue
 
-            is_female = (i % 2 == 0)
-            fname = FIRST_NAMES_F[(i // 2) % len(FIRST_NAMES_F)] if is_female else FIRST_NAMES_M[(i // 2) % len(FIRST_NAMES_M)]
+            is_female = i % 2 == 0
+            fname = (
+                FIRST_NAMES_F[(i // 2) % len(FIRST_NAMES_F)]
+                if is_female
+                else FIRST_NAMES_M[(i // 2) % len(FIRST_NAMES_M)]
+            )
             lname = LAST_NAMES[(i * 7 + 3) % len(LAST_NAMES)]
             gender = "FEMALE" if is_female else "MALE"
-            is_intl = (141 <= i <= 155)
-            is_bl = (156 <= i <= 160)
-            is_corp = (31 <= i <= 65)
-            is_vip = (1 <= i <= 20)
+            is_intl = 141 <= i <= 155
+            is_bl = 156 <= i <= 160
+            is_corp = 31 <= i <= 65
+            is_vip = 1 <= i <= 20
 
             if is_intl:
                 city, state, postal, country, nationality = INTL_ORIGINS[(i - 141) % len(INTL_ORIGINS)]
@@ -1078,18 +1359,78 @@ async def seed_kolhapur_hotel(dry_run: bool = False, outlet_id: Optional[int] = 
 
         # 8. Maintenance OOO Room Blocks FIRST (so booking scheduler never assigns an active OOO room!)
         # 4 rooms currently MAINTENANCE (today blocked), plus 20 resolved/open-non-ooo/cancelled tickets across all wings
-        ooo_room_nums = [114, 212, 228, 319]  # Spread across Main East, Garden, Pool, Executive South
         room_ooo_windows: Dict[int, List[Tuple[date, date]]] = defaultdict(list)
 
         maint_specs: List[Tuple[int, str, str, str, str, bool, Optional[date], Optional[date], int]] = [
             # 4 active OOO rooms blocking today
-            (114, "Air Conditioning — Compressor replacement", "CRITICAL", "IN_PROGRESS", "Spare compressor arrived; cooling test scheduled tomorrow.", True, today - timedelta(days=1), today + timedelta(days=2), 0),
-            (212, "Plumbing — Concealed shower valve leak", "CRITICAL", "OPEN", "Wall tile access required; room blocked until plumbing seal cures.", True, today, today + timedelta(days=3), 1),
-            (228, "Electrical — Main distribution board tripping", "MAJOR", "IN_PROGRESS", "Replacing faulty RCCB breaker and inspecting balcony circuit.", True, today - timedelta(days=2), today + timedelta(days=1), 0),
-            (319, "Furniture — Sliding glass balcony door track bent", "MAJOR", "OPEN", "Aluminum track fabrication ordered from vendor.", True, today, today + timedelta(days=4), 2),
+            (
+                114,
+                "Air Conditioning — Compressor replacement",
+                "CRITICAL",
+                "IN_PROGRESS",
+                "Spare compressor arrived; cooling test scheduled tomorrow.",
+                True,
+                today - timedelta(days=1),
+                today + timedelta(days=2),
+                0,
+            ),
+            (
+                212,
+                "Plumbing — Concealed shower valve leak",
+                "CRITICAL",
+                "OPEN",
+                "Wall tile access required; room blocked until plumbing seal cures.",
+                True,
+                today,
+                today + timedelta(days=3),
+                1,
+            ),
+            (
+                228,
+                "Electrical — Main distribution board tripping",
+                "MAJOR",
+                "IN_PROGRESS",
+                "Replacing faulty RCCB breaker and inspecting balcony circuit.",
+                True,
+                today - timedelta(days=2),
+                today + timedelta(days=1),
+                0,
+            ),
+            (
+                319,
+                "Furniture — Sliding glass balcony door track bent",
+                "MAJOR",
+                "OPEN",
+                "Aluminum track fabrication ordered from vendor.",
+                True,
+                today,
+                today + timedelta(days=4),
+                2,
+            ),
         ]
         # Add 20 more realistic tickets (RESOLVED, OPEN minor non-OOO, IN_PROGRESS minor, CANCELLED) across all 6 wings
-        extra_maint_rooms = [102, 108, 117, 121, 127, 202, 206, 215, 219, 224, 302, 306, 310, 314, 318, 322, 326, 330, 105, 209]
+        extra_maint_rooms = [
+            102,
+            108,
+            117,
+            121,
+            127,
+            202,
+            206,
+            215,
+            219,
+            224,
+            302,
+            306,
+            310,
+            314,
+            318,
+            322,
+            326,
+            330,
+            105,
+            209,
+        ]
         extra_statuses = ["RESOLVED"] * 11 + ["OPEN"] * 4 + ["IN_PROGRESS"] * 3 + ["CANCELLED"] * 2
         for idx, rnum in enumerate(extra_maint_rooms):
             issue_cat, issue_desc = MAINTENANCE_ISSUES[idx % len(MAINTENANCE_ISSUES)]
@@ -1097,7 +1438,19 @@ async def seed_kolhapur_hotel(dry_run: bool = False, outlet_id: Optional[int] = 
             sev = "MINOR" if st in ("OPEN", "IN_PROGRESS") else ("MAJOR" if idx % 3 == 0 else "MINOR")
             b_from = today - timedelta(days=10 + idx * 3) if st == "RESOLVED" else None
             b_to = (b_from + timedelta(days=1)) if b_from else None
-            maint_specs.append((rnum, f"{issue_cat} — {issue_desc.split('—')[0].strip()}", sev, st, issue_desc, False, b_from, b_to, idx % len(maint_techs)))
+            maint_specs.append(
+                (
+                    rnum,
+                    f"{issue_cat} — {issue_desc.split('—')[0].strip()}",
+                    sev,
+                    st,
+                    issue_desc,
+                    False,
+                    b_from,
+                    b_to,
+                    idx % len(maint_techs),
+                )
+            )
 
         for idx, (rnum, title, sev, st, desc, is_ooo, b_from, b_to, tech_idx) in enumerate(maint_specs, start=1):
             rm = rooms_by_num[rnum]
@@ -1166,7 +1519,8 @@ async def seed_kolhapur_hotel(dry_run: bool = False, outlet_id: Optional[int] = 
             check_past: bool = True,
         ) -> Optional[Room]:
             candidates = [
-                r for r in all_rooms
+                r
+                for r in all_rooms
                 if (not preferred_cat or cat_by_id[r.category_id].name == preferred_cat)
                 and (not exclude_room_nums or int(r.room_number) not in exclude_room_nums)
             ]
@@ -1243,9 +1597,7 @@ async def seed_kolhapur_hotel(dry_run: bool = False, outlet_id: Optional[int] = 
 
             # Timestamps consistent with lifecycle
             actual_ci_ts = ist_dt(ci, 13 + (res_seq % 4), 15) if status in ("CHECKED_IN", "CHECKED_OUT") else None
-            actual_co_ts = (
-                ist_dt(actual_co_date or co, 10 + (res_seq % 2), 30) if status == "CHECKED_OUT" else None
-            )
+            actual_co_ts = ist_dt(actual_co_date or co, 10 + (res_seq % 2), 30) if status == "CHECKED_OUT" else None
 
             # Determine manual payments
             payments_plan: List[Tuple[Decimal, str, datetime]] = []
@@ -1255,14 +1607,18 @@ async def seed_kolhapur_hotel(dry_run: bool = False, outlet_id: Optional[int] = 
                 pay_amt = orig_grand
                 payments_plan.append((pay_amt, pay_methods[res_seq % len(pay_methods)], ist_dt(ci, 13, 0)))
             elif payment_mode == "FULL":
-                payments_plan.append((grand_total, pay_methods[res_seq % len(pay_methods)], ist_dt(min(ci, today), 14, 0)))
+                payments_plan.append(
+                    (grand_total, pay_methods[res_seq % len(pay_methods)], ist_dt(min(ci, today), 14, 0))
+                )
             elif payment_mode == "MULTI":
                 p1 = money(grand_total * Decimal("0.40"))
                 p2 = money(grand_total - p1)
                 if p1 > 0:
                     payments_plan.append((p1, "UPI_QR", ist_dt(min(ci - timedelta(days=2), today), 11, 20)))
                 if p2 > 0:
-                    payments_plan.append((p2, pay_methods[(res_seq + 2) % len(pay_methods)], ist_dt(min(co, today), 10, 10)))
+                    payments_plan.append(
+                        (p2, pay_methods[(res_seq + 2) % len(pay_methods)], ist_dt(min(co, today), 10, 10))
+                    )
             elif payment_mode == "PARTIAL":
                 p1 = money(grand_total * Decimal("0.35"))
                 if p1 > 0:
@@ -1321,7 +1677,8 @@ async def seed_kolhapur_hotel(dry_run: bool = False, outlet_id: Optional[int] = 
                 adults_count=adults,
                 children_count=children,
                 special_requests=sreqs,
-                reservation_notes=notes or (
+                reservation_notes=notes
+                or (
                     f"{hotel_display_name} {source.lower()} booking"
                     + (f" — {guest.company_name}" if guest.company_name else "")
                 ),
@@ -1415,68 +1772,84 @@ async def seed_kolhapur_hotel(dry_run: bool = False, outlet_id: Optional[int] = 
                 stats["payment_methods"][p_method] += 1
 
             # Collect Audit Trail specs (flushed once after reservations receive DB IDs)
-            pending_audit_specs.append((
-                res,
-                "CREATE_RESERVATION",
-                None,
-                {"status": "RESERVED", "room_number": room.room_number if room else None, "grand_total": float(grand_total)},
-                f"Created {source} reservation {res_code}",
-                actor.id,
-            ))
+            pending_audit_specs.append(
+                (
+                    res,
+                    "CREATE_RESERVATION",
+                    None,
+                    {
+                        "status": "RESERVED",
+                        "room_number": room.room_number if room else None,
+                        "grand_total": float(grand_total),
+                    },
+                    f"Created {source} reservation {res_code}",
+                    actor.id,
+                )
+            )
 
             if blacklist_override:
-                pending_audit_specs.append((
-                    res,
-                    "BLACKLIST_OVERRIDE",
-                    None,
-                    {"actor_role": actor.role, "reason": blacklist_override},
-                    f"Authorized {actor.role} blacklist override: {blacklist_override}",
-                    actor.id,
-                ))
+                pending_audit_specs.append(
+                    (
+                        res,
+                        "BLACKLIST_OVERRIDE",
+                        None,
+                        {"actor_role": actor.role, "reason": blacklist_override},
+                        f"Authorized {actor.role} blacklist override: {blacklist_override}",
+                        actor.id,
+                    )
+                )
 
             if upgrade_from_cat:
-                pending_audit_specs.append((
-                    res,
-                    "ROOM_CATEGORY_CHANGE",
-                    {"category": upgrade_from_cat.name, "rate": float(upgrade_from_cat.base_price)},
-                    {"category": category.name, "rate": float(rate), "confirmed": True},
-                    f"Confirmed upgrade from {upgrade_from_cat.name} to {category.name}",
-                    actor.id,
-                ))
+                pending_audit_specs.append(
+                    (
+                        res,
+                        "ROOM_CATEGORY_CHANGE",
+                        {"category": upgrade_from_cat.name, "rate": float(upgrade_from_cat.base_price)},
+                        {"category": category.name, "rate": float(rate), "confirmed": True},
+                        f"Confirmed upgrade from {upgrade_from_cat.name} to {category.name}",
+                        actor.id,
+                    )
+                )
 
             if status in ("CHECKED_IN", "CHECKED_OUT"):
-                pending_audit_specs.append((
-                    res,
-                    "CHECK_IN",
-                    {"status": "RESERVED"},
-                    {"status": "CHECKED_IN", "room_number": room.room_number if room else None},
-                    f"Checked in guest {guest.full_name}",
-                    actor.id,
-                ))
+                pending_audit_specs.append(
+                    (
+                        res,
+                        "CHECK_IN",
+                        {"status": "RESERVED"},
+                        {"status": "CHECKED_IN", "room_number": room.room_number if room else None},
+                        f"Checked in guest {guest.full_name}",
+                        actor.id,
+                    )
+                )
 
             if status == "CHECKED_OUT":
-                pending_audit_specs.append((
-                    res,
-                    "EARLY_CHECKOUT_ADJUSTMENT" if billed_nights < scheduled_nights else "CHECK_OUT",
-                    {"scheduled_nights": scheduled_nights},
-                    {"billed_nights": billed_nights, "grand_total": float(grand_total), "paid": float(total_paid)},
+                pending_audit_specs.append(
                     (
-                        f"Early checkout billed {billed_nights} of {scheduled_nights} nights"
-                        if billed_nights < scheduled_nights
-                        else f"Checked out guest {guest.full_name}"
-                    ),
-                    actor.id,
-                ))
+                        res,
+                        "EARLY_CHECKOUT_ADJUSTMENT" if billed_nights < scheduled_nights else "CHECK_OUT",
+                        {"scheduled_nights": scheduled_nights},
+                        {"billed_nights": billed_nights, "grand_total": float(grand_total), "paid": float(total_paid)},
+                        (
+                            f"Early checkout billed {billed_nights} of {scheduled_nights} nights"
+                            if billed_nights < scheduled_nights
+                            else f"Checked out guest {guest.full_name}"
+                        ),
+                        actor.id,
+                    )
+                )
 
             if status in ("CANCELLED", "NO_SHOW"):
-                pending_audit_specs.append((
-                    res,
-                    "CANCEL_RESERVATION" if status == "CANCELLED" else "MARK_NO_SHOW",
-                    {"status": "RESERVED"},
-                    {"status": status, "fee": float(c_fee or 0), "refund": float(refund_amt or 0)},
-                    cancel_reason or "Guest did not arrive",
-                    actor.id,
-                ))
+                pending_audit_specs.append(
+                    (
+                        res,
+                        "CANCEL_RESERVATION" if status == "CANCELLED" else "MARK_NO_SHOW",
+                        {"status": "RESERVED"},
+                        {"status": status, "fee": float(c_fee or 0), "refund": float(refund_amt or 0)},
+                        cancel_reason or "Guest did not arrive",
+                        actor.id,
+                    )
+                )
 
             # Register intervals
             if room and status in ("RESERVED", "CHECKED_IN"):
@@ -1546,8 +1919,14 @@ async def seed_kolhapur_hotel(dry_run: bool = False, outlet_id: Optional[int] = 
             rm = pick_free_room(ci, co, exclude_room_nums=cleaning_today_room_nums)
             if rm:
                 cat = cat_by_id[rm.category_id]
-                up_from = categories_by_name["Deluxe Room"] if (idx in (5, 11, 17) and cat.name != "Deluxe Room") else None
-                pmode = "FULL" if idx in (3, 4, 8, 12) else ("MULTI" if idx % 5 == 0 else ("PARTIAL" if idx % 2 == 0 else "UNPAID"))
+                up_from = (
+                    categories_by_name["Deluxe Room"] if (idx in (5, 11, 17) and cat.name != "Deluxe Room") else None
+                )
+                pmode = (
+                    "FULL"
+                    if idx in (3, 4, 8, 12)
+                    else ("MULTI" if idx % 5 == 0 else ("PARTIAL" if idx % 2 == 0 else "UNPAID"))
+                )
                 await create_booking_bundle(
                     guest=g,
                     room=rm,
@@ -1582,7 +1961,9 @@ async def seed_kolhapur_hotel(dry_run: bool = False, outlet_id: Optional[int] = 
                 payment_mode="OVERPAID_EARLY" if is_early else ("PARTIAL" if idx == 5 else "FULL"),
                 actual_co_date=today if is_early else None,
                 add_extras=True,
-                notes="Early departure — room released and folio recalculated" if is_early else "Checked out today; room sent to housekeeping",
+                notes="Early departure — room released and folio recalculated"
+                if is_early
+                else "Checked out today; room sent to housekeeping",
             )
             rm.status = "CLEANING"
 
@@ -1626,7 +2007,7 @@ async def seed_kolhapur_hotel(dry_run: bool = False, outlet_id: Optional[int] = 
                 roll = rng.random()
                 if roll < 0.10:
                     # CANCELLED (mix of unpaid and paid with refund calculation)
-                    paid_cancel = (res_seq % 2 == 0)
+                    paid_cancel = res_seq % 2 == 0
                     await create_booking_bundle(
                         guest=g,
                         room=rm,
@@ -1636,12 +2017,14 @@ async def seed_kolhapur_hotel(dry_run: bool = False, outlet_id: Optional[int] = 
                         status="CANCELLED",
                         source=rng.choices(sources, weights=source_weights)[0],
                         payment_mode="PARTIAL" if paid_cancel else "UNPAID",
-                        cancel_reason=rng.choice([
-                            "Guest travel plans rescheduled",
-                            "Corporate meeting postponed",
-                            "Flight delay — cancelled prior to arrival",
-                            "Family emergency",
-                        ]),
+                        cancel_reason=rng.choice(
+                            [
+                                "Guest travel plans rescheduled",
+                                "Corporate meeting postponed",
+                                "Flight delay — cancelled prior to arrival",
+                                "Family emergency",
+                            ]
+                        ),
                         cancel_fee=Decimal("500.00") if paid_cancel else Decimal("0.00"),
                     )
                 elif roll < 0.16:
@@ -1660,7 +2043,7 @@ async def seed_kolhapur_hotel(dry_run: bool = False, outlet_id: Optional[int] = 
                     )
                 else:
                     # CHECKED_OUT (includes early checkouts, unpaid post-checkout balances, upgrades, discounts)
-                    early = (nights >= 3 and res_seq % 11 == 0)
+                    early = nights >= 3 and res_seq % 11 == 0
                     actual_co = ci + timedelta(days=1) if early else None
                     if early:
                         pmode = "OVERPAID_EARLY"
@@ -1698,16 +2081,20 @@ async def seed_kolhapur_hotel(dry_run: bool = False, outlet_id: Optional[int] = 
             for k in range(count):
                 nights = rng.randint(1, 4)
                 co = ci + timedelta(days=nights)
-                unassigned = (day_offset > 5 and k == 0 and day_offset % 5 == 0)
+                unassigned = day_offset > 5 and k == 0 and day_offset % 5 == 0
                 rm = None if unassigned else pick_free_room(ci, co, check_past=False)
                 if not unassigned and not rm:
                     continue
-                cat = cat_by_id[rm.category_id] if rm else list(categories_by_name.values())[day_offset % len(CATEGORY_SPECS)]
+                cat = (
+                    cat_by_id[rm.category_id]
+                    if rm
+                    else list(categories_by_name.values())[day_offset % len(CATEGORY_SPECS)]
+                )
                 g = normal_guests[(day_offset * 5 + k) % len(normal_guests)]
 
                 # ~8% future cancellations
                 if day_offset > 3 and k == count - 1 and day_offset % 13 == 0:
-                    paid_c = (day_offset % 2 == 0)
+                    paid_c = day_offset % 2 == 0
                     await create_booking_bundle(
                         guest=g,
                         room=rm,
@@ -1721,7 +2108,9 @@ async def seed_kolhapur_hotel(dry_run: bool = False, outlet_id: Optional[int] = 
                         cancel_fee=Decimal("0.00") if paid_c else Decimal("0.00"),
                     )
                 else:
-                    pmode = "FULL" if (day_offset + k) % 4 == 0 else ("PARTIAL" if (day_offset + k) % 2 == 0 else "UNPAID")
+                    pmode = (
+                        "FULL" if (day_offset + k) % 4 == 0 else ("PARTIAL" if (day_offset + k) % 2 == 0 else "UNPAID")
+                    )
                     await create_booking_bundle(
                         guest=g,
                         room=rm,
@@ -1879,7 +2268,9 @@ async def seed_kolhapur_hotel(dry_run: bool = False, outlet_id: Optional[int] = 
                     started_at=start_ts,
                     completed_at=end_ts,
                     inspected_by_user_id=supervisor.id if supervisor else None,
-                    notes=f"Completed {ttype.lower().replace('_', ' ')} — supervisor verified" if supervisor else f"Completed {ttype.lower().replace('_', ' ')}",
+                    notes=f"Completed {ttype.lower().replace('_', ' ')} — supervisor verified"
+                    if supervisor
+                    else f"Completed {ttype.lower().replace('_', ' ')}",
                 )
             )
             stats["housekeeping_tasks"]["created"] += 1
@@ -1893,7 +2284,10 @@ async def seed_kolhapur_hotel(dry_run: bool = False, outlet_id: Optional[int] = 
                 action="HOUSEKEEPING_BATCH_ASSIGN",
                 entity_type="HOUSEKEEPING",
                 entity_id=oid,
-                new_state={"tasks_seeded": stats["housekeeping_tasks"]["created"], "staff_count": len(hk_attendants) + len(hk_supervisors)},
+                new_state={
+                    "tasks_seeded": stats["housekeeping_tasks"]["created"],
+                    "staff_count": len(hk_attendants) + len(hk_supervisors),
+                },
                 notes=f"{hotel_display_name} daily housekeeping shift assignments initialized",
                 performed_by_user_id=hk_manager.id,
             )
@@ -1936,7 +2330,7 @@ async def validate_kolhapur_hotel(outlet_id: Optional[int] = None) -> Dict[str, 
         if not client or not outlet:
             return {"valid": False, "issues": ["Target Kolhapur hotel/outlet not found. Run seed first."]}
 
-        cid, oid, outlet_name = client.id, outlet.id, outlet.name
+        cid, oid = client.id, outlet.id
         seeded_bldg_ids = set(
             (
                 await session.execute(
@@ -1945,7 +2339,9 @@ async def validate_kolhapur_hotel(outlet_id: Optional[int] = None) -> Dict[str, 
                         Building.name.in_([b["name"] for b in BUILDING_SPECS]),
                     )
                 )
-            ).scalars().all()
+            )
+            .scalars()
+            .all()
         )
         seeded_floor_ids = set(
             (
@@ -1955,7 +2351,9 @@ async def validate_kolhapur_hotel(outlet_id: Optional[int] = None) -> Dict[str, 
                         Floor.building_id.in_(seeded_bldg_ids) if seeded_bldg_ids else text("false"),
                     )
                 )
-            ).scalars().all()
+            )
+            .scalars()
+            .all()
         )
 
         # 1. Counts
@@ -2002,7 +2400,9 @@ async def validate_kolhapur_hotel(outlet_id: Optional[int] = None) -> Dict[str, 
         dup_codes = int(
             (
                 await session.execute(
-                    text("SELECT count(*) FROM (SELECT reservation_code FROM reservations WHERE outlet_id=:oid GROUP BY 1 HAVING count(*)>1) x"),
+                    text(
+                        "SELECT count(*) FROM (SELECT reservation_code FROM reservations WHERE outlet_id=:oid GROUP BY 1 HAVING count(*)>1) x"
+                    ),
                     {"oid": oid},
                 )
             ).scalar()
@@ -2012,9 +2412,7 @@ async def validate_kolhapur_hotel(outlet_id: Optional[int] = None) -> Dict[str, 
             issues.append(f"Duplicate reservation codes: {dup_codes}")
 
         # 4. Calendar coverage across [today - 90 .. today + 180]
-        res_rows = (
-            await session.execute(select(Reservation).where(Reservation.outlet_id == oid))
-        ).scalars().all()
+        res_rows = (await session.execute(select(Reservation).where(Reservation.outlet_id == oid))).scalars().all()
         covered: Set[date] = set()
         status_counts = Counter()
         source_counts = Counter()
@@ -2094,7 +2492,9 @@ async def validate_kolhapur_hotel(outlet_id: Optional[int] = None) -> Dict[str, 
                         MaintenanceTicket.blocked_to_date >= today,
                     )
                 )
-            ).scalars().all()
+            )
+            .scalars()
+            .all()
         )
         room_status_counts = Counter()
         status_contradictions = 0
@@ -2117,8 +2517,8 @@ async def validate_kolhapur_hotel(outlet_id: Optional[int] = None) -> Dict[str, 
 
         # 7. Housekeeping consistency (audit seeded rooms strictly; preserve pre-existing tasks untouched)
         hk_tasks = (
-            await session.execute(select(HousekeepingTask).where(HousekeepingTask.outlet_id == oid))
-        ).scalars().all()
+            (await session.execute(select(HousekeepingTask).where(HousekeepingTask.outlet_id == oid))).scalars().all()
+        )
         hk_status = Counter()
         hk_bad = 0
         for t in hk_tasks:
@@ -2140,8 +2540,8 @@ async def validate_kolhapur_hotel(outlet_id: Optional[int] = None) -> Dict[str, 
 
         # 8. Maintenance breakdown
         mt_rows = (
-            await session.execute(select(MaintenanceTicket).where(MaintenanceTicket.outlet_id == oid))
-        ).scalars().all()
+            (await session.execute(select(MaintenanceTicket).where(MaintenanceTicket.outlet_id == oid))).scalars().all()
+        )
         mt_status = Counter(m.status for m in mt_rows)
 
         # 9. Payment method breakdown
@@ -2189,11 +2589,41 @@ async def enrich_kolhapur_outlet(outlet_id: int, dry_run: bool = False) -> Dict[
     counts = Counter()
 
     pos_menu_charges = [
-        ("FOOD_BEVERAGE", "POS Room Service: Kolhapuri Veg Thali & Fresh Solkadhi", Decimal("540.00"), 2, Decimal("5.00")),
-        ("FOOD_BEVERAGE", "POS Sahyadri Dining: Kolhapuri Mutton Tambda & Pandhra Rassa + Bhakri", Decimal("760.00"), 2, Decimal("5.00")),
-        ("FOOD_BEVERAGE", "POS Room Service: Kolhapuri Misal Pav & Masala Chai Breakfast", Decimal("290.00"), 2, Decimal("5.00")),
-        ("FOOD_BEVERAGE", "POS Rankala Rooftop: Paneer Tikka Angara, Dal Makhani & Garlic Naan", Decimal("1120.00"), 1, Decimal("5.00")),
-        ("FOOD_BEVERAGE", "POS Poolside Lounge: Filter Coffee, Virgin Mojito & Club Sandwich", Decimal("640.00"), 1, Decimal("5.00")),
+        (
+            "FOOD_BEVERAGE",
+            "POS Room Service: Kolhapuri Veg Thali & Fresh Solkadhi",
+            Decimal("540.00"),
+            2,
+            Decimal("5.00"),
+        ),
+        (
+            "FOOD_BEVERAGE",
+            "POS Sahyadri Dining: Kolhapuri Mutton Tambda & Pandhra Rassa + Bhakri",
+            Decimal("760.00"),
+            2,
+            Decimal("5.00"),
+        ),
+        (
+            "FOOD_BEVERAGE",
+            "POS Room Service: Kolhapuri Misal Pav & Masala Chai Breakfast",
+            Decimal("290.00"),
+            2,
+            Decimal("5.00"),
+        ),
+        (
+            "FOOD_BEVERAGE",
+            "POS Rankala Rooftop: Paneer Tikka Angara, Dal Makhani & Garlic Naan",
+            Decimal("1120.00"),
+            1,
+            Decimal("5.00"),
+        ),
+        (
+            "FOOD_BEVERAGE",
+            "POS Poolside Lounge: Filter Coffee, Virgin Mojito & Club Sandwich",
+            Decimal("640.00"),
+            1,
+            Decimal("5.00"),
+        ),
         ("MINIBAR", "POS Minibar Refill: Artisanal Snacks & Chilled Beverages", Decimal("450.00"), 1, Decimal("12.00")),
     ]
 
@@ -2204,23 +2634,41 @@ async def enrich_kolhapur_outlet(outlet_id: int, dry_run: bool = False) -> Dict[
         cid, oid, outlet_name = client.id, outlet.id, outlet.name
 
         fo_manager = (
-            await session.execute(select(User).where(User.client_id == cid, User.email == "manager@kolhapurgrand.demo"))
-        ).scalars().first()
+            (
+                await session.execute(
+                    select(User).where(User.client_id == cid, User.email == "manager@kolhapurgrand.demo")
+                )
+            )
+            .scalars()
+            .first()
+        )
         hk_manager = (
-            await session.execute(select(User).where(User.client_id == cid, User.email == "hk.manager@kolhapurgrand.demo"))
-        ).scalars().first()
+            (
+                await session.execute(
+                    select(User).where(User.client_id == cid, User.email == "hk.manager@kolhapurgrand.demo")
+                )
+            )
+            .scalars()
+            .first()
+        )
         actor_id = fo_manager.id if fo_manager else None
 
         # 1. Enrich KLP-seeded Guests: populate id_document_url + cross-department interconnected notes
         seeded_guests = (
-            await session.execute(
-                select(Guest).where(
-                    Guest.client_id == cid,
-                    Guest.outlet_id == oid,
-                    Guest.phone.like("+91940100%"),
-                ).order_by(Guest.id.asc())
+            (
+                await session.execute(
+                    select(Guest)
+                    .where(
+                        Guest.client_id == cid,
+                        Guest.outlet_id == oid,
+                        Guest.phone.like("+91940100%"),
+                    )
+                    .order_by(Guest.id.asc())
+                )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
 
         # Map active in-house room numbers per guest for realistic interconnected notes
         active_res_rows = (
@@ -2292,13 +2740,17 @@ async def enrich_kolhapur_outlet(outlet_id: int, dry_run: bool = False) -> Dict[
         checked_in_res_ids = [int(r.id) for r, _ in active_res_rows]
         if checked_in_res_ids:
             folios = (
-                await session.execute(
-                    select(GuestFolio).where(
-                        GuestFolio.outlet_id == oid,
-                        GuestFolio.reservation_id.in_(checked_in_res_ids),
+                (
+                    await session.execute(
+                        select(GuestFolio).where(
+                            GuestFolio.outlet_id == oid,
+                            GuestFolio.reservation_id.in_(checked_in_res_ids),
+                        )
                     )
                 )
-            ).scalars().all()
+                .scalars()
+                .all()
+            )
             folio_by_res_id = {int(f.reservation_id): f for f in folios}
             folio_ids = [int(f.id) for f in folios]
 
@@ -2310,7 +2762,9 @@ async def enrich_kolhapur_outlet(outlet_id: int, dry_run: bool = False) -> Dict[
                             FolioLineItem.service_ref_id.like("POS-ORD-KLP-%"),
                         )
                     )
-                ).scalars().all()
+                )
+                .scalars()
+                .all()
             )
 
             for seq_idx, (res_obj, room_num) in enumerate(active_res_rows[:18], start=1):
@@ -2406,15 +2860,18 @@ async def _main_async(args: argparse.Namespace) -> int:
             target_oid = args.outlet_id if args.outlet_id is not None else 2
             report = await enrich_kolhapur_outlet(outlet_id=target_oid, dry_run=args.dry_run)
             import json
+
             print(json.dumps(report, indent=2, default=str))
             return 0
         if args.validate:
             report = await validate_kolhapur_hotel(outlet_id=args.outlet_id)
             import json
+
             print(json.dumps(report, indent=2, default=str))
             return 0 if report.get("valid") else 1
         summary = await seed_kolhapur_hotel(dry_run=args.dry_run, outlet_id=args.outlet_id)
         import json
+
         print(json.dumps(summary, indent=2, default=str))
         return 0
     finally:
@@ -2423,11 +2880,26 @@ async def _main_async(args: argparse.Namespace) -> int:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Seed realistic demo data for Kolhapur Hotel (Tag: Kolhapur).")
-    parser.add_argument("--outlet-id", type=int, default=None, help="Seed safely into an existing outlet_id (e.g. 2 for Taj - Kolhapur) while preserving its existing data.")
+    parser.add_argument(
+        "--outlet-id",
+        type=int,
+        default=None,
+        help="Seed safely into an existing outlet_id (e.g. 2 for Taj - Kolhapur) while preserving its existing data.",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Simulate seeding and roll back without writing.")
-    parser.add_argument("--enrich", action="store_true", help="Idempotently enrich seeded Guests (KYC doc URLs + cross-dept notes) and active In-House Folios (POS charges).")
-    parser.add_argument("--validate", action="store_true", help="Run full data integrity audit on the target Kolhapur hotel/outlet.")
-    parser.add_argument("--cleanup", action="store_true", help="Delete ONLY the standalone Kolhapur demo tenant (or ONLY KLP-seeded data when --outlet-id is passed).")
+    parser.add_argument(
+        "--enrich",
+        action="store_true",
+        help="Idempotently enrich seeded Guests (KYC doc URLs + cross-dept notes) and active In-House Folios (POS charges).",
+    )
+    parser.add_argument(
+        "--validate", action="store_true", help="Run full data integrity audit on the target Kolhapur hotel/outlet."
+    )
+    parser.add_argument(
+        "--cleanup",
+        action="store_true",
+        help="Delete ONLY the standalone Kolhapur demo tenant (or ONLY KLP-seeded data when --outlet-id is passed).",
+    )
     args = parser.parse_args()
     raise SystemExit(asyncio.run(_main_async(args)))
 

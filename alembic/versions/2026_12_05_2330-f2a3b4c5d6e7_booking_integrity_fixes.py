@@ -59,7 +59,9 @@ def upgrade() -> None:
 
     # Cancellation / no-show bookkeeping
     op.add_column("reservations", sa.Column("cancelled_at", sa.DateTime(timezone=True), nullable=True))
-    op.add_column("reservations", sa.Column("cancelled_by_user_id", sa.BigInteger(), sa.ForeignKey("users.id"), nullable=True))
+    op.add_column(
+        "reservations", sa.Column("cancelled_by_user_id", sa.BigInteger(), sa.ForeignKey("users.id"), nullable=True)
+    )
     op.add_column("reservations", sa.Column("cancellation_fee", sa.Numeric(12, 2), nullable=True))
     op.add_column("reservations", sa.Column("refund_amount", sa.Numeric(12, 2), nullable=True))
     op.add_column("reservations", sa.Column("refund_status", sa.String(30), nullable=True))
@@ -79,7 +81,9 @@ def upgrade() -> None:
             WHERE (room_id IS NOT NULL AND status IN ('RESERVED', 'CHECKED_IN'))
             """
         )
-        op.execute("ALTER TABLE reservations ADD CONSTRAINT chk_reservation_guest_counts CHECK (adults_count >= 1 AND children_count >= 0)")
+        op.execute(
+            "ALTER TABLE reservations ADD CONSTRAINT chk_reservation_guest_counts CHECK (adults_count >= 1 AND children_count >= 0)"
+        )
         op.execute(f"ALTER TABLE reservations ADD CONSTRAINT chk_reservation_status CHECK (status IN {VALID_STATUSES})")
         op.execute("ALTER TABLE folio_payments ADD CONSTRAINT chk_folio_payment_amount_positive CHECK (amount > 0)")
 
@@ -106,7 +110,13 @@ def downgrade() -> None:
             WHERE (room_id IS NOT NULL AND status NOT IN ('CANCELLED', 'NO_SHOW'))
             """
         )
-    for col in ("cancellation_policy_applied", "refund_status", "refund_amount", "cancellation_fee",
-                "cancelled_by_user_id", "cancelled_at"):
+    for col in (
+        "cancellation_policy_applied",
+        "refund_status",
+        "refund_amount",
+        "cancellation_fee",
+        "cancelled_by_user_id",
+        "cancelled_at",
+    ):
         op.drop_column("reservations", col)
     # reservation_notes / purpose_of_visit are intentionally NOT dropped (pre-existing data).

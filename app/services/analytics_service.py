@@ -339,6 +339,60 @@ async def get_dashboard_analytics(
                 }
             )
 
+    # 15b. New vs Repeat Guests Retention Split
+    active_guest_ids = list({int(r.guest_id) for r in all_active_reservations if r.guest_id is not None})
+    first_res_by_guest: Dict[int, int] = {}
+    stays_count_by_guest: Dict[int, int] = {}
+
+    if active_guest_ids:
+        guest_history_stmt = (
+            select(
+                Reservation.guest_id,
+                func.min(Reservation.id).label("first_res_id"),
+                func.count(Reservation.id).label("stays_count"),
+            )
+            .where(
+                Reservation.client_id == client_id,
+                Reservation.outlet_id == outlet_id,
+                Reservation.status.not_in(["CANCELLED", "NO_SHOW"]),
+                Reservation.guest_id.in_(active_guest_ids),
+            )
+            .group_by(Reservation.guest_id)
+        )
+        gh_rows = (await session.execute(guest_history_stmt)).all()
+        for row in gh_rows:
+            g_id = int(row.guest_id)
+            first_res_by_guest[g_id] = int(row.first_res_id)
+            stays_count_by_guest[g_id] = int(row.stays_count)
+
+    new_guests_count = 0
+    repeat_guests_count = 0
+    new_guests_revenue = 0.0
+    repeat_guests_revenue = 0.0
+
+    for res in all_active_reservations:
+        g_id = int(res.guest_id) if res.guest_id is not None else 0
+        res_total = float(res.grand_total or 0.0)
+        is_repeat = (
+            stays_count_by_guest.get(g_id, 1) > 1
+            and first_res_by_guest.get(g_id) is not None
+            and int(res.id) != first_res_by_guest[g_id]
+        )
+        if is_repeat:
+            repeat_guests_count += 1
+            repeat_guests_revenue += res_total
+        else:
+            new_guests_count += 1
+            new_guests_revenue += res_total
+
+    total_retention_guests = new_guests_count + repeat_guests_count
+    new_guests_pct = (
+        round((new_guests_count / total_retention_guests) * 100.0, 1) if total_retention_guests > 0 else 0.0
+    )
+    repeat_guests_pct = (
+        round((repeat_guests_count / total_retention_guests) * 100.0, 1) if total_retention_guests > 0 else 0.0
+    )
+
     # Return complete aggregated payload
     return {
         "target_date": target_date.isoformat(),
@@ -373,4 +427,13 @@ async def get_dashboard_analytics(
         },
         "category_performance": category_performance_list,
         "vip_arrivals": vip_arrivals_list,
+        "guest_retention": {
+            "new_guests_count": new_guests_count,
+            "repeat_guests_count": repeat_guests_count,
+            "new_guests_pct": new_guests_pct,
+            "repeat_guests_pct": repeat_guests_pct,
+            "new_guests_revenue": round(new_guests_revenue, 2),
+            "repeat_guests_revenue": round(repeat_guests_revenue, 2),
+            "total_guests": total_retention_guests,
+        },
     }

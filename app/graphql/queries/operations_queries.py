@@ -93,9 +93,7 @@ def map_reservation(res, room_number_override: object = _UNSET) -> ReservationTy
     paid = float(res.paid_amount)
     total = float(res.grand_total)
     resolved_room_num = (
-        room_number_override
-        if room_number_override is not _UNSET
-        else (res.room.room_number if res.room else None)
+        room_number_override if room_number_override is not _UNSET else (res.room.room_number if res.room else None)
     )
     return ReservationType(
         id=int(res.id),
@@ -132,6 +130,14 @@ def map_reservation(res, room_number_override: object = _UNSET) -> ReservationTy
         refund_amount=float(res.refund_amount) if getattr(res, "refund_amount", None) is not None else None,
         refund_status=getattr(res, "refund_status", None),
         cancellation_policy_applied=getattr(res, "cancellation_policy_applied", None),
+        registration_token=getattr(res, "registration_token", None),
+        registration_completed_at=(
+            res.registration_completed_at.isoformat() if getattr(res, "registration_completed_at", None) else None
+        ),
+        is_profile_complete=bool(
+            getattr(res, "registration_completed_at", None)
+            or (res.guest and getattr(res.guest, "id_type", None) and getattr(res.guest, "id_number", None))
+        ),
     )
 
 
@@ -189,6 +195,10 @@ class OperationsQuery:
         date_str: str,
         building_id: Optional[int] = None,
         floor_id: Optional[int] = None,
+        status_filter: Optional[str] = None,
+        search: Optional[str] = None,
+        limit: Optional[int] = None,
+        offset: int = 0,
     ) -> OperationsBoardPayload:
         """Fetch daily operations board grouped by building and floor."""
         ctx = get_auth_context(info)
@@ -202,6 +212,10 @@ class OperationsQuery:
                 target_date=target_date,
                 building_id=building_id,
                 floor_id=floor_id,
+                status_filter=status_filter,
+                search=search,
+                limit=limit,
+                offset=offset,
             )
 
             buildings = [
@@ -226,14 +240,24 @@ class OperationsQuery:
                     effective_price=float(r["effective_price"]),
                     computed_status=r["computed_status"],
                     room_status=r["room"].status,
-                    active_reservation=map_reservation(r["active_reservation"], room_number_override=r["room"].room_number) if r["active_reservation"] else None,
+                    active_reservation=map_reservation(
+                        r["active_reservation"], room_number_override=r["room"].room_number
+                    )
+                    if r["active_reservation"]
+                    else None,
                 )
                 for r in raw["rooms_data"]
             ]
 
             summary = OccupancySummaryType(**raw["summary"])
 
-            return OperationsBoardPayload(date=raw["date"], summary=summary, buildings=buildings, rooms=rooms)
+            return OperationsBoardPayload(
+                date=raw["date"],
+                summary=summary,
+                buildings=buildings,
+                rooms=rooms,
+                filtered_total_count=raw.get("filtered_total_count"),
+            )
 
     @strawberry.field
     @booking_errors
@@ -270,7 +294,9 @@ class OperationsQuery:
                     floor_id=int(rm.floor_id),
                     building_id=int(rm.floor.building_id) if rm.floor and rm.floor.building_id else None,
                     category_name=rm.category.name if rm.category else "Standard",
-                    effective_price=float(rm.custom_price) if rm.custom_price is not None else (float(rm.category.base_price) if rm.category else 0.0),
+                    effective_price=float(rm.custom_price)
+                    if rm.custom_price is not None
+                    else (float(rm.category.base_price) if rm.category else 0.0),
                     computed_status=rm.status,
                     room_status=rm.status,
                     active_reservation=None,
@@ -550,8 +576,12 @@ class OperationsQuery:
         async with AsyncSessionLocal() as session:
             q = await get_room_change_quote(session, ctx.client_id, ctx.outlet_id, reservation_id, new_room_id)
             return RoomChangeQuoteType(
-                **{k: (float(v) if k in ("current_rate", "new_rate", "current_total", "new_total", "difference") else v)
-                   for k, v in q.items()}
+                **{
+                    k: (
+                        float(v) if k in ("current_rate", "new_rate", "current_total", "new_total", "difference") else v
+                    )
+                    for k, v in q.items()
+                }
             )
 
     @strawberry.field
@@ -563,16 +593,24 @@ class OperationsQuery:
             if not res or res.client_id != ctx.client_id or res.outlet_id != ctx.outlet_id:
                 return []
             folio_ids = (
-                await session.execute(select(GuestFolio.id).where(GuestFolio.reservation_id == reservation_id))
-            ).scalars().all()
+                (await session.execute(select(GuestFolio.id).where(GuestFolio.reservation_id == reservation_id)))
+                .scalars()
+                .all()
+            )
             stmt = (
                 select(OperationalAuditLog, User.name)
                 .outerjoin(User, User.id == OperationalAuditLog.performed_by_user_id)
                 .where(
                     OperationalAuditLog.outlet_id == ctx.outlet_id,
                     or_(
-                        and_(OperationalAuditLog.entity_type == "RESERVATION", OperationalAuditLog.entity_id == reservation_id),
-                        and_(OperationalAuditLog.entity_type == "FOLIO", OperationalAuditLog.entity_id.in_(folio_ids or [-1])),
+                        and_(
+                            OperationalAuditLog.entity_type == "RESERVATION",
+                            OperationalAuditLog.entity_id == reservation_id,
+                        ),
+                        and_(
+                            OperationalAuditLog.entity_type == "FOLIO",
+                            OperationalAuditLog.entity_id.in_(folio_ids or [-1]),
+                        ),
                     ),
                 )
                 .order_by(OperationalAuditLog.created_at, OperationalAuditLog.id)

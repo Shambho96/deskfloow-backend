@@ -1,4 +1,5 @@
 """Shared seed data + helpers for Booking module tests (SQLite and PostgreSQL suites)."""
+
 from datetime import date, timedelta
 from decimal import Decimal
 
@@ -39,43 +40,141 @@ async def reset_and_seed(extra_ddl=None):
             await conn.exec_driver_sql(stmt)
     async with AsyncSessionLocal() as s:
         s.add(Client(id=CLIENT_ID, name="Test Hotel Group", is_active=True))
-        s.add_all([
-            Outlet(id=OUTLET_ID, client_id=CLIENT_ID, name="Main Property", city="Pune", phone="+912000000001"),
-            Outlet(id=OTHER_OUTLET_ID, client_id=CLIENT_ID, name="Second Property", city="Goa", phone="+912000000002"),
-        ])
+        s.add_all(
+            [
+                Outlet(id=OUTLET_ID, client_id=CLIENT_ID, name="Main Property", city="Pune", phone="+912000000001"),
+                Outlet(
+                    id=OTHER_OUTLET_ID, client_id=CLIENT_ID, name="Second Property", city="Goa", phone="+912000000002"
+                ),
+            ]
+        )
         await s.flush()
-        s.add_all([
-            User(id=OWNER_ID, client_id=CLIENT_ID, name="Owner", email="owner@test.com",
-                 password_hash=hash_password("Owner@123"), role="OWNER", can_login=True, is_active=True),
-            User(id=MANAGER_ID, client_id=CLIENT_ID, name="Manager", email="manager@test.com",
-                 password_hash=hash_password("Manager@123"), role="MANAGER", can_login=True, is_active=True),
-        ])
+        s.add_all(
+            [
+                User(
+                    id=OWNER_ID,
+                    client_id=CLIENT_ID,
+                    name="Owner",
+                    email="owner@test.com",
+                    password_hash=hash_password("Owner@123"),
+                    role="OWNER",
+                    can_login=True,
+                    is_active=True,
+                ),
+                User(
+                    id=MANAGER_ID,
+                    client_id=CLIENT_ID,
+                    name="Manager",
+                    email="manager@test.com",
+                    password_hash=hash_password("Manager@123"),
+                    role="MANAGER",
+                    can_login=True,
+                    is_active=True,
+                ),
+            ]
+        )
         await s.flush()
-        s.add_all([
-            UserClientOutletMapping(id=1, user_id=OWNER_ID, client_id=CLIENT_ID, outlet_id=OUTLET_ID, is_primary=True),
-            UserClientOutletMapping(id=2, user_id=MANAGER_ID, client_id=CLIENT_ID, outlet_id=OUTLET_ID, is_primary=True),
-        ])
-        s.add_all([
-            Floor(id=1, client_id=CLIENT_ID, outlet_id=OUTLET_ID, floor_number=1, name="Ground"),
-            Floor(id=2, client_id=CLIENT_ID, outlet_id=OTHER_OUTLET_ID, floor_number=1, name="Ground B"),
-        ])
-        s.add_all([
-            RoomCategory(id=DELUXE, client_id=CLIENT_ID, outlet_id=OUTLET_ID, name="Deluxe", base_price=Decimal("3000.00"),
-                         max_adults=2, max_children=1, is_active=True),
-            RoomCategory(id=SUITE, client_id=CLIENT_ID, outlet_id=OUTLET_ID, name="Suite", base_price=Decimal("8000.00"),
-                         max_adults=3, max_children=2, is_active=True),
-            RoomCategory(id=OTHER_CAT, client_id=CLIENT_ID, outlet_id=OTHER_OUTLET_ID, name="Other", base_price=Decimal("2000.00"),
-                         max_adults=2, max_children=1, is_active=True),
-        ])
+        s.add_all(
+            [
+                UserClientOutletMapping(
+                    id=1, user_id=OWNER_ID, client_id=CLIENT_ID, outlet_id=OUTLET_ID, is_primary=True
+                ),
+                UserClientOutletMapping(
+                    id=2, user_id=MANAGER_ID, client_id=CLIENT_ID, outlet_id=OUTLET_ID, is_primary=True
+                ),
+            ]
+        )
+        s.add_all(
+            [
+                Floor(id=1, client_id=CLIENT_ID, outlet_id=OUTLET_ID, floor_number=1, name="Ground"),
+                Floor(id=2, client_id=CLIENT_ID, outlet_id=OTHER_OUTLET_ID, floor_number=1, name="Ground B"),
+            ]
+        )
+        s.add_all(
+            [
+                RoomCategory(
+                    id=DELUXE,
+                    client_id=CLIENT_ID,
+                    outlet_id=OUTLET_ID,
+                    name="Deluxe",
+                    base_price=Decimal("3000.00"),
+                    max_adults=2,
+                    max_children=1,
+                    is_active=True,
+                ),
+                RoomCategory(
+                    id=SUITE,
+                    client_id=CLIENT_ID,
+                    outlet_id=OUTLET_ID,
+                    name="Suite",
+                    base_price=Decimal("8000.00"),
+                    max_adults=3,
+                    max_children=2,
+                    is_active=True,
+                ),
+                RoomCategory(
+                    id=OTHER_CAT,
+                    client_id=CLIENT_ID,
+                    outlet_id=OTHER_OUTLET_ID,
+                    name="Other",
+                    base_price=Decimal("2000.00"),
+                    max_adults=2,
+                    max_children=1,
+                    is_active=True,
+                ),
+            ]
+        )
         await s.flush()
-        s.add_all([
-            Room(id=R101, client_id=CLIENT_ID, outlet_id=OUTLET_ID, floor_id=1, category_id=DELUXE, room_number="101", status="AVAILABLE"),
-            Room(id=R102, client_id=CLIENT_ID, outlet_id=OUTLET_ID, floor_id=1, category_id=DELUXE, room_number="102", status="AVAILABLE"),
-            Room(id=R103, client_id=CLIENT_ID, outlet_id=OUTLET_ID, floor_id=1, category_id=DELUXE, room_number="103", status="AVAILABLE",
-                 custom_price=Decimal("3500.00")),
-            Room(id=R201, client_id=CLIENT_ID, outlet_id=OUTLET_ID, floor_id=1, category_id=SUITE, room_number="201", status="AVAILABLE"),
-            Room(id=R901, client_id=CLIENT_ID, outlet_id=OTHER_OUTLET_ID, floor_id=2, category_id=OTHER_CAT, room_number="901", status="AVAILABLE"),
-        ])
+        s.add_all(
+            [
+                Room(
+                    id=R101,
+                    client_id=CLIENT_ID,
+                    outlet_id=OUTLET_ID,
+                    floor_id=1,
+                    category_id=DELUXE,
+                    room_number="101",
+                    status="AVAILABLE",
+                ),
+                Room(
+                    id=R102,
+                    client_id=CLIENT_ID,
+                    outlet_id=OUTLET_ID,
+                    floor_id=1,
+                    category_id=DELUXE,
+                    room_number="102",
+                    status="AVAILABLE",
+                ),
+                Room(
+                    id=R103,
+                    client_id=CLIENT_ID,
+                    outlet_id=OUTLET_ID,
+                    floor_id=1,
+                    category_id=DELUXE,
+                    room_number="103",
+                    status="AVAILABLE",
+                    custom_price=Decimal("3500.00"),
+                ),
+                Room(
+                    id=R201,
+                    client_id=CLIENT_ID,
+                    outlet_id=OUTLET_ID,
+                    floor_id=1,
+                    category_id=SUITE,
+                    room_number="201",
+                    status="AVAILABLE",
+                ),
+                Room(
+                    id=R901,
+                    client_id=CLIENT_ID,
+                    outlet_id=OTHER_OUTLET_ID,
+                    floor_id=2,
+                    category_id=OTHER_CAT,
+                    room_number="901",
+                    status="AVAILABLE",
+                ),
+            ]
+        )
         await s.commit()
 
 

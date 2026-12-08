@@ -17,6 +17,8 @@ from app.models.loyalty import LoyaltyTier
 from app.models.reporting import CustomDashboard, CustomReportCard
 from app.models.report_automation import ReportAutomation, ReportAutomationLog
 from app.models.hotel_config import HotelSpecialRequest, HotelGuestTag
+from app.models.budget import HotelBudget, CustomBudgetMetric
+from app.models.tax import OutletTaxSettings, OutletTaxRule
 
 __all__ = [
     "Client",
@@ -44,4 +46,8 @@ __all__ = [
     "ReportAutomationLog",
     "HotelSpecialRequest",
     "HotelGuestTag",
+    "HotelBudget",
+    "CustomBudgetMetric",
+    "OutletTaxSettings",
+    "OutletTaxRule",
 ]

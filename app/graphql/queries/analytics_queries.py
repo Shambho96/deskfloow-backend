@@ -15,6 +15,7 @@ from app.graphql.types.analytics_types import (
     HousekeepingRoomItemType,
     CategoryPerformanceType,
     VIPArrivalGuestType,
+    GuestRetentionSummaryType,
 )
 
 
@@ -74,6 +75,7 @@ class AnalyticsQuery:
 
         cat_perf = [CategoryPerformanceType(**c) for c in raw["category_performance"]]
         vip_arrivals = [VIPArrivalGuestType(**v) for v in raw["vip_arrivals"]]
+        guest_retention = GuestRetentionSummaryType(**raw["guest_retention"])
 
         return DashboardAnalyticsPayload(
             target_date=raw["target_date"],
@@ -86,4 +88,5 @@ class AnalyticsQuery:
             housekeeping=housekeeping,
             category_performance=cat_perf,
             vip_arrivals=vip_arrivals,
+            guest_retention=guest_retention,
         )

@@ -38,17 +38,25 @@ async def mark_room_for_cleaning(
     """Reverts a vacant/ready room back to CLEANING status and dispatches a housekeeping task.
     Strictly blocked while a guest is still CHECKED_IN or if the room is under maintenance."""
     room = (
-        await session.execute(
-            select(Room)
-            .where(Room.id == room_id, Room.client_id == client_id, Room.outlet_id == outlet_id, Room.is_active == True)
-            .with_for_update()
-            .execution_options(populate_existing=True)
+        (
+            await session.execute(
+                select(Room)
+                .where(
+                    Room.id == room_id, Room.client_id == client_id, Room.outlet_id == outlet_id, Room.is_active == True
+                )
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
         )
-    ).scalars().first()
+        .scalars()
+        .first()
+    )
     if not room:
         raise BookingError("Room not found or inactive.", "ROOM_NOT_FOUND")
     if room.status in ROOM_BLOCKED_STATUSES:
-        raise BookingError(f"Room #{room.room_number} is currently under maintenance ({room.status}).", "ROOM_MAINTENANCE")
+        raise BookingError(
+            f"Room #{room.room_number} is currently under maintenance ({room.status}).", "ROOM_MAINTENANCE"
+        )
     if room.status == "OCCUPIED" or await _room_has_checked_in_guest(session, outlet_id, room.id):
         raise BookingError(
             f"Room #{room.room_number} has a checked-in guest. Check out the guest first before sending the room for cleaning.",
@@ -60,18 +68,22 @@ async def mark_room_for_cleaning(
     clean_reason = (reason or "").strip() or "Reverted to cleaning process from Room Board"
 
     existing = (
-        await session.execute(
-            select(HousekeepingTask)
-            .where(
-                HousekeepingTask.client_id == client_id,
-                HousekeepingTask.outlet_id == outlet_id,
-                HousekeepingTask.room_id == room.id,
-                HousekeepingTask.status.in_(["PENDING", "IN_PROGRESS"]),
+        (
+            await session.execute(
+                select(HousekeepingTask)
+                .where(
+                    HousekeepingTask.client_id == client_id,
+                    HousekeepingTask.outlet_id == outlet_id,
+                    HousekeepingTask.room_id == room.id,
+                    HousekeepingTask.status.in_(["PENDING", "IN_PROGRESS"]),
+                )
+                .order_by(HousekeepingTask.id.desc())
+                .limit(1)
             )
-            .order_by(HousekeepingTask.id.desc())
-            .limit(1)
         )
-    ).scalars().first()
+        .scalars()
+        .first()
+    )
 
     if existing:
         if reason and reason.strip():
@@ -163,13 +175,17 @@ async def update_housekeeping_task(
             ).first()
             if not other_active_task:
                 room = (
-                    await session.execute(
-                        select(Room)
-                        .where(Room.id == task.room_id)
-                        .with_for_update()
-                        .execution_options(populate_existing=True)
+                    (
+                        await session.execute(
+                            select(Room)
+                            .where(Room.id == task.room_id)
+                            .with_for_update()
+                            .execution_options(populate_existing=True)
+                        )
                     )
-                ).scalars().first()
+                    .scalars()
+                    .first()
+                )
                 if room and room.status == "CLEANING":
                     room.status = "AVAILABLE"
 

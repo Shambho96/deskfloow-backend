@@ -5,6 +5,7 @@ PostgreSQL: set TEST_DATABASE_URL=postgresql+asyncpg://user:pass@localhost:5432/
             to run the SAME suite plus PostgreSQL-only tests (exclusion constraint, locking, concurrency).
 Safety: refuses to run against the configured application database or any *.neon.tech host.
 """
+
 import os
 
 from sqlalchemy.dialects.postgresql import JSONB
@@ -53,4 +54,5 @@ async def _dispose_engine_after_session():
     """Ensure aiosqlite background threads / asyncpg pools close cleanly before loop shutdown."""
     yield
     from app.db.session import engine
+
     await engine.dispose()

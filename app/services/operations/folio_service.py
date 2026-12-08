@@ -24,7 +24,9 @@ async def settle_folio_payment(
 ) -> FolioPayment:
     """Records a manually collected payment (partial or full) against an OPEN folio. Never checks the guest out."""
     idempotency_key = data.get("idempotency_key")
-    saved, is_new = await check_or_lock_idempotency(session, client_id, outlet_id, idempotency_key, "settleFolioPayment", data)
+    saved, is_new = await check_or_lock_idempotency(
+        session, client_id, outlet_id, idempotency_key, "settleFolioPayment", data
+    )
     if not is_new and saved is not None and saved.get("payment_id"):
         existing = await session.get(FolioPayment, saved["payment_id"])
         if existing:
@@ -41,12 +43,25 @@ async def settle_folio_payment(
         raise BookingError("Payment amount must be greater than zero.", "INVALID_AMOUNT")
 
     # Lock order: Reservation -> Folio
-    folio_row = (await session.execute(select(GuestFolio.reservation_id, GuestFolio.client_id, GuestFolio.outlet_id)
-                                       .where(GuestFolio.id == data["folio_id"]))).first()
+    folio_row = (
+        await session.execute(
+            select(GuestFolio.reservation_id, GuestFolio.client_id, GuestFolio.outlet_id).where(
+                GuestFolio.id == data["folio_id"]
+            )
+        )
+    ).first()
     if not folio_row or folio_row.client_id != client_id or folio_row.outlet_id != outlet_id:
         raise BookingError("Folio not found.", "FOLIO_NOT_FOUND")
-    res = (await session.execute(select(Reservation).where(Reservation.id == folio_row.reservation_id).with_for_update())).scalars().first()
-    folio = (await session.execute(select(GuestFolio).where(GuestFolio.id == data["folio_id"]).with_for_update())).scalars().first()
+    res = (
+        (await session.execute(select(Reservation).where(Reservation.id == folio_row.reservation_id).with_for_update()))
+        .scalars()
+        .first()
+    )
+    folio = (
+        (await session.execute(select(GuestFolio).where(GuestFolio.id == data["folio_id"]).with_for_update()))
+        .scalars()
+        .first()
+    )
 
     if res and res.status in ("CANCELLED", "NO_SHOW"):
         raise BookingError(f"Cannot record a payment on a {res.status.lower()} reservation.", "INVALID_STATUS")
@@ -84,7 +99,10 @@ async def settle_folio_payment(
 
     await session.flush()
     await finalize_idempotency(
-        session, client_id, idempotency_key, 200,
+        session,
+        client_id,
+        idempotency_key,
+        200,
         {"payment_id": payment.id, "receipt_number": receipt_number, "balance_due": float(folio.balance_due)},
     )
     session.add(
@@ -94,8 +112,13 @@ async def settle_folio_payment(
             action="SETTLE_PAYMENT",
             entity_type="FOLIO",
             entity_id=folio.id,
-            new_state={"amount": float(amount), "method": method, "receipt": receipt_number,
-                       "balance_due": float(folio.balance_due), "reservation_id": folio.reservation_id},
+            new_state={
+                "amount": float(amount),
+                "method": method,
+                "receipt": receipt_number,
+                "balance_due": float(folio.balance_due),
+                "reservation_id": folio.reservation_id,
+            },
             notes=f"Recorded {method} payment of ₹{amount} (Receipt: {receipt_number})",
             performed_by_user_id=user_id,
         )
@@ -123,7 +146,8 @@ async def add_folio_charge(
     try:
         unit_price = money(data["unit_price"])
         quantity = int(data.get("quantity") or 1)
-        tax_rate = money(data.get("tax_rate") if data.get("tax_rate") is not None else Decimal("5.00"))
+        explicit_tax = data.get("tax_rate")
+        tax_rate = money(explicit_tax) if explicit_tax is not None else Decimal("5.00")
     except Exception:
         raise BookingError("Enter valid charge amount, quantity, and tax rate.", "INVALID_AMOUNT")
 
@@ -140,16 +164,21 @@ async def add_folio_charge(
     if not folio_row or folio_row.client_id != client_id or folio_row.outlet_id != outlet_id:
         raise BookingError("Folio not found.", "FOLIO_NOT_FOUND")
 
+    if explicit_tax is None:
+        from app.services.tax_service import resolve_gst_rate
+
+        tax_rate = await resolve_gst_rate(session, int(folio_row.outlet_id), category, unit_price)
+
     res = (
-        await session.execute(
-            select(Reservation).where(Reservation.id == folio_row.reservation_id).with_for_update()
-        )
-    ).scalars().first()
+        (await session.execute(select(Reservation).where(Reservation.id == folio_row.reservation_id).with_for_update()))
+        .scalars()
+        .first()
+    )
     folio = (
-        await session.execute(
-            select(GuestFolio).where(GuestFolio.id == data["folio_id"]).with_for_update()
-        )
-    ).scalars().first()
+        (await session.execute(select(GuestFolio).where(GuestFolio.id == data["folio_id"]).with_for_update()))
+        .scalars()
+        .first()
+    )
 
     if res and res.status in ("CANCELLED", "NO_SHOW"):
         raise BookingError(f"Cannot post charges to a {res.status.lower()} reservation.", "INVALID_STATUS")

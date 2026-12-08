@@ -36,6 +36,10 @@ async def get_operations_board(
     target_date: date,
     building_id: Optional[int] = None,
     floor_id: Optional[int] = None,
+    status_filter: Optional[str] = None,
+    search: Optional[str] = None,
+    limit: Optional[int] = None,
+    offset: int = 0,
 ) -> Dict[str, Any]:
     """
     Returns complete room occupancy board grouped by building and floor for target_date.
@@ -176,6 +180,57 @@ async def get_operations_board(
 
     booked_count = reserved_count + occupied_count
     occupancy_pct = round((booked_count / total_rooms * 100), 1) if total_rooms > 0 else 0.0
+    cleaning_count = sum(
+        1
+        for item in room_items
+        if target_date == today and item["computed_status"] == "AVAILABLE" and item["room"].status == "CLEANING"
+    )
+
+    # Sort deterministically by category then room number so server-side Load More keeps categories grouped
+    room_items.sort(key=lambda item: (item["category_name"].lower(), item["room"].room_number))
+
+    # Apply optional server-side status & search filters
+    filtered_items = room_items
+    if status_filter and status_filter != "ALL":
+        sf = status_filter.upper()
+        if sf == "CLEANING":
+            filtered_items = [
+                item
+                for item in filtered_items
+                if target_date == today and item["computed_status"] == "AVAILABLE" and item["room"].status == "CLEANING"
+            ]
+        elif sf == "AVAILABLE":
+            filtered_items = [
+                item
+                for item in filtered_items
+                if item["computed_status"] == "AVAILABLE"
+                and not (target_date == today and item["room"].status == "CLEANING")
+            ]
+        else:
+            filtered_items = [item for item in filtered_items if item["computed_status"] == sf]
+
+    clean_q = (search or "").strip().lower()
+    if clean_q:
+        filtered_items = [
+            item
+            for item in filtered_items
+            if clean_q in (item["room"].room_number or "").lower()
+            or clean_q in (item["category_name"] or "").lower()
+            or (
+                item["active_reservation"] is not None
+                and item["active_reservation"].guest is not None
+                and clean_q
+                in f"{item['active_reservation'].guest.first_name} {item['active_reservation'].guest.last_name}".lower()
+            )
+        ]
+
+    filtered_total_count = len(filtered_items)
+    if limit is not None:
+        safe_offset = max(0, offset)
+        safe_limit = max(1, limit)
+        paged_items = filtered_items[safe_offset : safe_offset + safe_limit]
+    else:
+        paged_items = filtered_items
 
     return {
         "date": target_date.isoformat(),
@@ -187,9 +242,11 @@ async def get_operations_board(
             "ooo_rooms": ooo_count,
             "booked_count": booked_count,
             "occupancy_percentage": occupancy_pct,
+            "cleaning_rooms": cleaning_count,
         },
         "buildings": buildings,
-        "rooms_data": room_items,
+        "rooms_data": paged_items,
+        "filtered_total_count": filtered_total_count,
     }
 
 
@@ -365,14 +422,11 @@ async def get_housekeeping_board(
     today = business_today()
     is_live_today = target_date is None or target_date == today
 
-    checked_in_room_ids = (
-        select(Reservation.room_id)
-        .where(
-            Reservation.client_id == client_id,
-            Reservation.outlet_id == outlet_id,
-            Reservation.status == "CHECKED_IN",
-            Reservation.room_id.isnot(None),
-        )
+    checked_in_room_ids = select(Reservation.room_id).where(
+        Reservation.client_id == client_id,
+        Reservation.outlet_id == outlet_id,
+        Reservation.status == "CHECKED_IN",
+        Reservation.room_id.isnot(None),
     )
 
     norm_status = (status_filter or "ALL").upper()
@@ -449,17 +503,16 @@ async def get_housekeeping_board(
         if floor_id:
             room_base.append(Room.floor_id == floor_id)
 
-        date_occ_statuses = ["RESERVED", "CHECKED_IN", "CHECKED_OUT"] if target_date < today else ["RESERVED", "CHECKED_IN"]
-        date_occ_room_ids = (
-            select(Reservation.room_id)
-            .where(
-                Reservation.client_id == client_id,
-                Reservation.outlet_id == outlet_id,
-                Reservation.room_id.isnot(None),
-                Reservation.status.in_(date_occ_statuses),
-                Reservation.check_in_date <= target_date,
-                Reservation.check_out_date > target_date,
-            )
+        date_occ_statuses = (
+            ["RESERVED", "CHECKED_IN", "CHECKED_OUT"] if target_date < today else ["RESERVED", "CHECKED_IN"]
+        )
+        date_occ_room_ids = select(Reservation.room_id).where(
+            Reservation.client_id == client_id,
+            Reservation.outlet_id == outlet_id,
+            Reservation.room_id.isnot(None),
+            Reservation.status.in_(date_occ_statuses),
+            Reservation.check_in_date <= target_date,
+            Reservation.check_out_date > target_date,
         )
         open_dirty_q = (
             select(HousekeepingTask.room_id)
@@ -701,7 +754,9 @@ async def get_reservations_page(
     elif not has_extra_source and not clean_search and status_filter == "OVERSTAY":
         total_count = overstay_count
     else:
-        total_count = (await session.execute(select(func.count(Reservation.id)).where(*filter_conditions))).scalar() or 0
+        total_count = (
+            await session.execute(select(func.count(Reservation.id)).where(*filter_conditions))
+        ).scalar() or 0
 
     total_pages = max(1, (total_count + safe_size - 1) // safe_size)
     clamped_page = min(safe_page, total_pages)
@@ -770,7 +825,12 @@ async def get_category_availability(
 
     res_rows = (
         await session.execute(
-            select(Reservation.category_id, Reservation.check_in_date, Reservation.check_out_date).where(
+            select(
+                Reservation.category_id,
+                Reservation.room_id,
+                Reservation.check_in_date,
+                Reservation.check_out_date,
+            ).where(
                 Reservation.client_id == client_id,
                 Reservation.outlet_id == outlet_id,
                 Reservation.status.in_(["RESERVED", "CHECKED_IN"]),
@@ -785,11 +845,16 @@ async def get_category_availability(
     ).all()
 
     room_cat = {r.id: r.category_id for r in rooms if r.status not in ROOM_BLOCKED_STATUSES}
+    unready_room_ids_by_cat: Dict[int, set[int]] = {}
+    for r in rooms:
+        if r.status not in ROOM_BLOCKED_STATUSES and r.status != "AVAILABLE" and r.category_id:
+            unready_room_ids_by_cat.setdefault(r.category_id, set()).add(r.id)
+    starts_now = check_in <= business_today()
     blocks = (
         await session.execute(
-            select(MaintenanceTicket.room_id, MaintenanceTicket.blocked_from_date, MaintenanceTicket.blocked_to_date).where(
-                MaintenanceTicket.outlet_id == outlet_id, _maintenance_overlap(check_in, check_out)
-            )
+            select(
+                MaintenanceTicket.room_id, MaintenanceTicket.blocked_from_date, MaintenanceTicket.blocked_to_date
+            ).where(MaintenanceTicket.outlet_id == outlet_id, _maintenance_overlap(check_in, check_out))
         )
     ).all()
 
@@ -801,8 +866,15 @@ async def get_category_availability(
         max_booked = 0
         curr = check_in
         while curr < check_out:
-            booked_tonight = sum(1 for r in cat_res if r.check_in_date <= curr < r.check_out_date)
-            booked_tonight += len({b[0] for b in cat_blocks if b[1] <= curr and (b[2] is None or curr <= b[2])})
+            active_res = [r for r in cat_res if r.check_in_date <= curr < r.check_out_date]
+            booked_room_ids = {r.room_id for r in active_res if r.room_id is not None}
+            unassigned_count = sum(1 for r in active_res if r.room_id is None)
+            blocked_room_ids = {b[0] for b in cat_blocks if b[1] <= curr and (b[2] is None or curr <= b[2])}
+            occupied_ids = booked_room_ids | blocked_room_ids
+            extra_unready = 0
+            if starts_now and curr == check_in:
+                extra_unready = len(unready_room_ids_by_cat.get(cat.id, set()) - occupied_ids)
+            booked_tonight = len(occupied_ids) + unassigned_count + extra_unready
             if booked_tonight > max_booked:
                 max_booked = booked_tonight
             curr += timedelta(days=1)
@@ -842,19 +914,25 @@ async def get_available_rooms(
     """Authoritative per-room availability for the FULL stay [check_in, check_out) (BUG-02 / BUG-03).
     Read-only; the booking mutations re-validate under row locks."""
     rooms = (
-        await session.execute(
-            select(Room)
-            .where(Room.client_id == client_id, Room.outlet_id == outlet_id, Room.is_active == True)
-            .options(selectinload(Room.category))
-            .order_by(Room.room_number)
+        (
+            await session.execute(
+                select(Room)
+                .where(Room.client_id == client_id, Room.outlet_id == outlet_id, Room.is_active == True)
+                .options(selectinload(Room.category))
+                .order_by(Room.room_number)
+            )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     if category_id:
         rooms = [r for r in rooms if r.category_id == category_id]
     room_ids = [r.id for r in rooms]
     conflicts: Dict[int, str] = {}
     if room_ids:
-        stmt = select(Reservation.room_id, Reservation.reservation_code, Reservation.check_in_date, Reservation.check_out_date).where(
+        stmt = select(
+            Reservation.room_id, Reservation.reservation_code, Reservation.check_in_date, Reservation.check_out_date
+        ).where(
             Reservation.outlet_id == outlet_id,
             Reservation.room_id.in_(room_ids),
             Reservation.status.in_(["RESERVED", "CHECKED_IN"]),
@@ -866,12 +944,16 @@ async def get_available_rooms(
         for rid, code, ci, co in (await session.execute(stmt)).all():
             conflicts.setdefault(rid, f"Booked {ci.isoformat()} → {co.isoformat()} ({code})")
         blocked = (
-            await session.execute(
-                select(MaintenanceTicket.room_id).where(
-                    MaintenanceTicket.room_id.in_(room_ids), _maintenance_overlap(check_in, check_out)
+            (
+                await session.execute(
+                    select(MaintenanceTicket.room_id).where(
+                        MaintenanceTicket.room_id.in_(room_ids), _maintenance_overlap(check_in, check_out)
+                    )
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         for rid in blocked:
             conflicts.setdefault(rid, "Maintenance block during stay")
 

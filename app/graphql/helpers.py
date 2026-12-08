@@ -74,7 +74,10 @@ _CONSTRAINT_MESSAGES = {
     "uq_payment_idempotency": ("DUPLICATE_REQUEST", "This payment was already recorded."),
     "uq_guests_client_phone": ("DUPLICATE_PHONE", "Another guest profile already uses this phone number."),
     "chk_reservation_dates": ("INVALID_DATES", "Check-out date must be after check-in date."),
-    "chk_reservation_guest_counts": ("INVALID_GUEST_COUNT", "At least one adult is required and children cannot be negative."),
+    "chk_reservation_guest_counts": (
+        "INVALID_GUEST_COUNT",
+        "At least one adult is required and children cannot be negative.",
+    ),
     "chk_folio_payment_amount_positive": ("INVALID_AMOUNT", "Payment amount must be greater than zero."),
 }
 
@@ -94,8 +97,10 @@ def map_booking_exception(exc: Exception) -> Exception:
         for name, (c, msg) in _CONSTRAINT_MESSAGES.items():
             if name in text:
                 return GraphQLError(msg, extensions={"code": c})
-        return GraphQLError("The operation conflicts with existing data. Please refresh and retry.",
-                            extensions={"code": "DATA_CONFLICT"})
+        return GraphQLError(
+            "The operation conflicts with existing data. Please refresh and retry.",
+            extensions={"code": "DATA_CONFLICT"},
+        )
     if isinstance(exc, ValueError):
         return GraphQLError(str(exc), extensions={"code": "VALIDATION_ERROR"})
     return exc

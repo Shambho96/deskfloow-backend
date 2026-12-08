@@ -1,5 +1,6 @@
 """Booking module regression + business-rule tests (service layer + GraphQL). Runs on SQLite by default and on
 PostgreSQL when TEST_DATABASE_URL is set (see tests/conftest.py)."""
+
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
@@ -26,9 +27,25 @@ from app.services import idempotency_service as idem
 from app.graphql.queries.operations_queries import map_reservation
 
 from tests.booking_support import (
-    reset_and_seed, booking_data, call, d, today,
-    CLIENT_ID, OUTLET_ID, OTHER_OUTLET_ID, OWNER_ID, MANAGER_ID,
-    DELUXE, SUITE, R101, R102, R103, R201, R901, GOOD_PHONE, GOOD_PHONE_2,
+    reset_and_seed,
+    booking_data,
+    call,
+    d,
+    today,
+    CLIENT_ID,
+    OUTLET_ID,
+    OTHER_OUTLET_ID,
+    OWNER_ID,
+    MANAGER_ID,
+    DELUXE,
+    SUITE,
+    R101,
+    R102,
+    R103,
+    R201,
+    R901,
+    GOOD_PHONE,
+    GOOD_PHONE_2,
 )
 
 
@@ -60,9 +77,16 @@ async def set_room_status(room_id, status):
 
 async def audit_actions(res_id):
     async with AsyncSessionLocal() as s:
-        return [a for (a,) in (await s.execute(
-            select(OperationalAuditLog.action).where(OperationalAuditLog.entity_id == res_id).order_by(OperationalAuditLog.id)
-        )).all()]
+        return [
+            a
+            for (a,) in (
+                await s.execute(
+                    select(OperationalAuditLog.action)
+                    .where(OperationalAuditLog.entity_id == res_id)
+                    .order_by(OperationalAuditLog.id)
+                )
+            ).all()
+        ]
 
 
 async def expect_error(code, coro):
@@ -81,8 +105,13 @@ async def check_out(res_id):
 
 
 async def pay(folio_id, amount, method="CASH", key=None):
-    return await call(fs.settle_folio_payment, CLIENT_ID, OUTLET_ID, MANAGER_ID,
-                      {"folio_id": folio_id, "amount": amount, "payment_method": method, "idempotency_key": key})
+    return await call(
+        fs.settle_folio_payment,
+        CLIENT_ID,
+        OUTLET_ID,
+        MANAGER_ID,
+        {"folio_id": folio_id, "amount": amount, "payment_method": method, "idempotency_key": key},
+    )
 
 
 async def backdate(res_id, ci, co):
@@ -98,11 +127,19 @@ def test_valid_phones_accepted(phone):
     assert validate_guest_phone(phone) == phone.strip()
 
 
-@pytest.mark.parametrize("phone,code", [
-    ("", "PHONE_REQUIRED"), (None, "PHONE_REQUIRED"), ("   ", "PHONE_REQUIRED"),
-    ("abc123", "PHONE_INVALID"), ("12345", "PHONE_INVALID"),
-    ("+91 99000 00000", "PHONE_PLACEHOLDER"), ("0000000000", "PHONE_PLACEHOLDER"), ("+911111111111", "PHONE_PLACEHOLDER"),
-])
+@pytest.mark.parametrize(
+    "phone,code",
+    [
+        ("", "PHONE_REQUIRED"),
+        (None, "PHONE_REQUIRED"),
+        ("   ", "PHONE_REQUIRED"),
+        ("abc123", "PHONE_INVALID"),
+        ("12345", "PHONE_INVALID"),
+        ("+91 99000 00000", "PHONE_PLACEHOLDER"),
+        ("0000000000", "PHONE_PLACEHOLDER"),
+        ("+911111111111", "PHONE_PLACEHOLDER"),
+    ],
+)
 def test_invalid_phones_rejected(phone, code):
     with pytest.raises(BookingError) as ei:
         validate_guest_phone(phone)
@@ -110,7 +147,12 @@ def test_invalid_phones_rejected(phone, code):
 
 
 def test_gst_slabs_and_half_up_rounding():
-    assert compute_room_charges(Decimal("7499.99"), 1) == (Decimal("7499.99"), Decimal("12.00"), Decimal("900.00"), Decimal("8399.99"))
+    assert compute_room_charges(Decimal("7499.99"), 1) == (
+        Decimal("7499.99"),
+        Decimal("12.00"),
+        Decimal("900.00"),
+        Decimal("8399.99"),
+    )
     total, rate, tax, grand = compute_room_charges(Decimal("7500.00"), 2)
     assert (total, rate, tax, grand) == (Decimal("15000.00"), Decimal("18.00"), Decimal("2700.00"), Decimal("17700.00"))
     # 7500.25 * 18% = 1350.045 -> HALF_UP 1350.05 (banker's rounding would give 1350.04)
@@ -129,7 +171,9 @@ async def test_generate_unique_code_retries_on_collision(monkeypatch):
     seq = iter([first.reservation_code, "RES-2099-ZZZZZZZZ"])
     monkeypatch.setattr(common, "generate_random_code", lambda prefix, length=8: next(seq))
     async with AsyncSessionLocal() as s:
-        code = await common.generate_unique_code(s, Reservation.reservation_code, Reservation.outlet_id, OUTLET_ID, "RES")
+        code = await common.generate_unique_code(
+            s, Reservation.reservation_code, Reservation.outlet_id, OUTLET_ID, "RES"
+        )
     assert code == "RES-2099-ZZZZZZZZ"
 
 
@@ -166,8 +210,15 @@ async def test_create_rejects_bad_dates():
     await expect_error("INVALID_DATES", create(check_in_date=d(3), check_out_date=d(1)))
 
 
-@pytest.mark.parametrize("adults,children,code", [(0, 0, "INVALID_GUEST_COUNT"), (1, -1, "INVALID_GUEST_COUNT"),
-                                                  (3, 0, "OCCUPANCY_EXCEEDED"), (2, 2, "OCCUPANCY_EXCEEDED")])
+@pytest.mark.parametrize(
+    "adults,children,code",
+    [
+        (0, 0, "INVALID_GUEST_COUNT"),
+        (1, -1, "INVALID_GUEST_COUNT"),
+        (3, 0, "OCCUPANCY_EXCEEDED"),
+        (2, 2, "OCCUPANCY_EXCEEDED"),
+    ],
+)
 async def test_create_validates_guest_counts_and_capacity(adults, children, code):
     await expect_error(code, create(adults_count=adults, children_count=children))
 
@@ -202,8 +253,12 @@ async def test_room_category_mismatch_rejected():
 
 async def test_overlapping_room_booking_rejected():
     await create(room_id=R101, check_in_date=d(10), check_out_date=d(13))
-    await expect_error("ROOM_UNAVAILABLE", create(room_id=R101, check_in_date=d(12), check_out_date=d(15), guest_phone=GOOD_PHONE_2))
-    await expect_error("ROOM_UNAVAILABLE", create(room_id=R101, check_in_date=d(9), check_out_date=d(16), guest_phone=GOOD_PHONE_2))
+    await expect_error(
+        "ROOM_UNAVAILABLE", create(room_id=R101, check_in_date=d(12), check_out_date=d(15), guest_phone=GOOD_PHONE_2)
+    )
+    await expect_error(
+        "ROOM_UNAVAILABLE", create(room_id=R101, check_in_date=d(9), check_out_date=d(16), guest_phone=GOOD_PHONE_2)
+    )
 
 
 async def test_back_to_back_turnover_allowed():
@@ -225,8 +280,18 @@ async def test_maintenance_room_rejected():
 
 async def test_maintenance_ticket_window_blocks_room_and_category():
     async with AsyncSessionLocal() as s:
-        s.add(MaintenanceTicket(client_id=CLIENT_ID, outlet_id=OUTLET_ID, room_id=R101, issue_title="Leak",
-                                is_room_ooo=True, status="OPEN", blocked_from_date=d(30), blocked_to_date=d(32)))
+        s.add(
+            MaintenanceTicket(
+                client_id=CLIENT_ID,
+                outlet_id=OUTLET_ID,
+                room_id=R101,
+                issue_title="Leak",
+                is_room_ooo=True,
+                status="OPEN",
+                blocked_from_date=d(30),
+                blocked_to_date=d(32),
+            )
+        )
         await s.commit()
     await expect_error("ROOM_MAINTENANCE", create(room_id=R101, check_in_date=d(31), check_out_date=d(33)))
     ok = await create(room_id=R101, check_in_date=d(33), check_out_date=d(34))
@@ -282,8 +347,17 @@ async def test_idempotency_key_reuse_with_different_payload_rejected():
 
 async def test_expired_idempotency_record_handles_aware_and_naive_risk07():
     async with AsyncSessionLocal() as s:
-        s.add(IdempotencyKey(client_id=CLIENT_ID, outlet_id=OUTLET_ID, idempotency_key="old", endpoint="x",
-                             request_hash="h", status="COMPLETED", expires_at=datetime.now(timezone.utc) - timedelta(days=3)))
+        s.add(
+            IdempotencyKey(
+                client_id=CLIENT_ID,
+                outlet_id=OUTLET_ID,
+                idempotency_key="old",
+                endpoint="x",
+                request_hash="h",
+                status="COMPLETED",
+                expires_at=datetime.now(timezone.utc) - timedelta(days=3),
+            )
+        )
         await s.commit()
     async with AsyncSessionLocal() as s:
         saved, is_new = await idem.check_or_lock_idempotency(s, CLIENT_ID, OUTLET_ID, "old", "x", "payload")
@@ -334,7 +408,9 @@ async def test_checkout_dispatches_housekeeping_and_releases_after_cleaning_bug2
         task = (await s.execute(select(HousekeepingTask).where(HousekeepingTask.room_id == R101))).scalars().first()
     await call(hs.update_housekeeping_task, CLIENT_ID, OUTLET_ID, task.id, "IN_PROGRESS", MANAGER_ID, "Started by Ravi")
     assert (await room(R101)).status == "CLEANING"
-    done = await call(hs.update_housekeeping_task, CLIENT_ID, OUTLET_ID, task.id, "COMPLETED", MANAGER_ID, "Linen changed")
+    done = await call(
+        hs.update_housekeeping_task, CLIENT_ID, OUTLET_ID, task.id, "COMPLETED", MANAGER_ID, "Linen changed"
+    )
     assert done.notes == "Linen changed"
     assert (await room(R101)).status == "AVAILABLE"
 
@@ -366,15 +442,16 @@ async def test_room_released_after_early_checkout_bug01():
     await check_in(res.id)
     await backdate(res.id, d(-1), d(3))
     await check_out(res.id)
-    await call(hs.update_housekeeping_task, CLIENT_ID, OUTLET_ID,
-               (await _task_id(R101)), "COMPLETED", MANAGER_ID)
+    await call(hs.update_housekeeping_task, CLIENT_ID, OUTLET_ID, (await _task_id(R101)), "COMPLETED", MANAGER_ID)
     nxt = await create(room_id=R101, check_in_date=d(1), check_out_date=d(2), guest_phone=GOOD_PHONE_2)
     assert nxt.room_id == R101
 
 
 async def _task_id(room_id):
     async with AsyncSessionLocal() as s:
-        return (await s.execute(select(HousekeepingTask.id).where(HousekeepingTask.room_id == room_id))).scalars().first()
+        return (
+            (await s.execute(select(HousekeepingTask.id).where(HousekeepingTask.room_id == room_id))).scalars().first()
+        )
 
 
 # ---------------------------------------------------------------- manual payments (BUG-04)
@@ -437,8 +514,9 @@ async def test_reassign_same_category_keeps_negotiated_rate():
 
 async def test_upgrade_requires_price_confirmation_policy2():
     res = await create(room_id=R101)
-    await expect_error("PRICE_CONFIRMATION_REQUIRED",
-                       call(rs.reassign_room, CLIENT_ID, OUTLET_ID, res.id, R201, MANAGER_ID))
+    await expect_error(
+        "PRICE_CONFIRMATION_REQUIRED", call(rs.reassign_room, CLIENT_ID, OUTLET_ID, res.id, R201, MANAGER_ID)
+    )
     async with AsyncSessionLocal() as s:
         r = await s.get(Reservation, res.id)
     assert r.room_id == R101 and r.category_id == DELUXE and r.rate_per_night == Decimal("3000.00")
@@ -451,8 +529,17 @@ async def test_confirmed_upgrade_reprices_folio_and_audits_policy2():
     assert up.grand_total == Decimal("18880.00")  # 16000 + 18% GST
     assert (await folio_of(res.id)).grand_total == Decimal("18880.00")
     async with AsyncSessionLocal() as s:
-        log = (await s.execute(select(OperationalAuditLog).where(
-            OperationalAuditLog.entity_id == res.id, OperationalAuditLog.action == "ROOM_REASSIGN"))).scalars().first()
+        log = (
+            (
+                await s.execute(
+                    select(OperationalAuditLog).where(
+                        OperationalAuditLog.entity_id == res.id, OperationalAuditLog.action == "ROOM_REASSIGN"
+                    )
+                )
+            )
+            .scalars()
+            .first()
+        )
     assert log.new_state["price_confirmation"]["confirmed_by_user_id"] == MANAGER_ID
     assert log.old_state["category_id"] == DELUXE
 
@@ -515,7 +602,9 @@ async def test_terminal_reservations_not_editable_bug17():
     await check_in(res.id)
     await check_out(res.id)
     await expect_error("INVALID_STATUS", upd(res.id, reservation_notes="x"))
-    await expect_error("INVALID_STATUS", call(rs.update_reservation_tags_notes, CLIENT_ID, OUTLET_ID, res.id, ["VIP"], None))
+    await expect_error(
+        "INVALID_STATUS", call(rs.update_reservation_tags_notes, CLIENT_ID, OUTLET_ID, res.id, ["VIP"], None)
+    )
 
 
 async def test_edit_category_change_requires_confirmation():
@@ -543,8 +632,19 @@ async def test_edit_rejects_placeholder_phone():
 # ---------------------------------------------------------------- blacklist (policy 3)
 async def blacklist(phone=GOOD_PHONE):
     async with AsyncSessionLocal() as s:
-        s.add(Guest(client_id=CLIENT_ID, outlet_id=OUTLET_ID, first_name="Bad", last_name="Actor", phone=phone,
-                    tags=[], notes=[], is_blacklisted=True, blacklist_reason="Damaged property"))
+        s.add(
+            Guest(
+                client_id=CLIENT_ID,
+                outlet_id=OUTLET_ID,
+                first_name="Bad",
+                last_name="Actor",
+                phone=phone,
+                tags=[],
+                notes=[],
+                is_blacklisted=True,
+                blacklist_reason="Damaged property",
+            )
+        )
         await s.commit()
 
 
@@ -628,8 +728,7 @@ async def test_cancel_requires_authorized_role():
 
 async def test_no_show_before_arrival_date_rejected():
     res = await create(check_in_date=d(2), check_out_date=d(3))
-    await expect_error("NO_SHOW_TOO_EARLY",
-                       call(rs.mark_no_show, CLIENT_ID, OUTLET_ID, res.id, MANAGER_ID, "MANAGER"))
+    await expect_error("NO_SHOW_TOO_EARLY", call(rs.mark_no_show, CLIENT_ID, OUTLET_ID, res.id, MANAGER_ID, "MANAGER"))
 
 
 async def test_no_show_is_distinct_and_releases_room():
@@ -659,8 +758,12 @@ async def test_available_rooms_covers_full_stay_bug02():
 async def test_available_rooms_excludes_own_reservation_bug03():
     res = await create(room_id=R101)
     async with AsyncSessionLocal() as s:
-        rows = {r["room_id"]: r for r in await bq.get_available_rooms(
-            s, CLIENT_ID, OUTLET_ID, res.check_in_date, res.check_out_date, None, res.id)}
+        rows = {
+            r["room_id"]: r
+            for r in await bq.get_available_rooms(
+                s, CLIENT_ID, OUTLET_ID, res.check_in_date, res.check_out_date, None, res.id
+            )
+        }
     assert rows[R101]["is_available"] is True
 
 
@@ -686,8 +789,9 @@ async def test_overstay_visible_on_board_and_kanban_bug13():
 
 async def test_tenant_isolation_cross_outlet():
     res = await create()
-    await expect_error("RESERVATION_NOT_FOUND",
-                       call(rs.check_in_guest, CLIENT_ID, OTHER_OUTLET_ID, res.id, MANAGER_ID, R901))
+    await expect_error(
+        "RESERVATION_NOT_FOUND", call(rs.check_in_guest, CLIENT_ID, OTHER_OUTLET_ID, res.id, MANAGER_ID, R901)
+    )
     async with AsyncSessionLocal() as s:
         assert await rs.validate_room_availability(s, OUTLET_ID, R101, d(1), d(2)) is True
     await expect_error("ROOM_NOT_FOUND", create(room_id=R901))
@@ -716,8 +820,15 @@ CREATE_M = """mutation($input: CreateReservationInput!) { createReservation(inpu
 
 
 def gql_input(**kw):
-    base = {"categoryId": DELUXE, "checkInDate": d(1).isoformat(), "checkOutDate": d(3).isoformat(),
-            "guestFirstName": "Asha", "guestLastName": "Patil", "guestPhone": GOOD_PHONE, "adultsCount": 2}
+    base = {
+        "categoryId": DELUXE,
+        "checkInDate": d(1).isoformat(),
+        "checkOutDate": d(3).isoformat(),
+        "guestFirstName": "Asha",
+        "guestLastName": "Patil",
+        "guestPhone": GOOD_PHONE,
+        "adultsCount": 2,
+    }
     base.update(kw)
     return base
 
@@ -740,12 +851,19 @@ async def test_graphql_one_room_per_reservation_schema(gql):
 async def test_graphql_payment_and_folio_flow(gql):
     created = await gql(CREATE_M, {"input": gql_input()})
     res_id = created["data"]["createReservation"]["id"]
-    folio = await gql("query($id:Int!){ guestFolio(reservationId:$id){ id balanceDue refundDue payments{ id } } }", {"id": res_id})
+    folio = await gql(
+        "query($id:Int!){ guestFolio(reservationId:$id){ id balanceDue refundDue payments{ id } } }", {"id": res_id}
+    )
     fid = folio["data"]["guestFolio"]["id"]
-    paid = await gql("""mutation($i:SettlePaymentInput!){ settleFolioPayment(input:$i){ id amount paymentMethod } }""",
-                     {"i": {"folioId": fid, "amount": 1000, "paymentMethod": "UPI_QR"}})
+    paid = await gql(
+        """mutation($i:SettlePaymentInput!){ settleFolioPayment(input:$i){ id amount paymentMethod } }""",
+        {"i": {"folioId": fid, "amount": 1000, "paymentMethod": "UPI_QR"}},
+    )
     assert "errors" not in paid, paid
-    after = await gql("query($id:Int!){ guestFolio(reservationId:$id){ balanceDue status payments{ amount paymentMethod } } }", {"id": res_id})
+    after = await gql(
+        "query($id:Int!){ guestFolio(reservationId:$id){ balanceDue status payments{ amount paymentMethod } } }",
+        {"id": res_id},
+    )
     assert after["data"]["guestFolio"]["balanceDue"] == 5720.0
     assert after["data"]["guestFolio"]["payments"][0]["paymentMethod"] == "UPI_QR"
     hist = await gql("query($id:Int!){ reservationHistory(reservationId:$id){ action } }", {"id": res_id})
@@ -754,14 +872,18 @@ async def test_graphql_payment_and_folio_flow(gql):
 
 
 async def test_graphql_available_rooms_and_cancel(gql):
-    rooms = await gql("query($a:String!,$b:String!){ availableRooms(checkInDate:$a, checkOutDate:$b){ roomId isAvailable reason effectivePrice } }",
-                      {"a": d(1).isoformat(), "b": d(3).isoformat()})
+    rooms = await gql(
+        "query($a:String!,$b:String!){ availableRooms(checkInDate:$a, checkOutDate:$b){ roomId isAvailable reason effectivePrice } }",
+        {"a": d(1).isoformat(), "b": d(3).isoformat()},
+    )
     assert "errors" not in rooms, rooms
     assert len(rooms["data"]["availableRooms"]) == 4
     created = await gql(CREATE_M, {"input": gql_input()})
     rid = created["data"]["createReservation"]["id"]
-    out = await gql("mutation($i:CancelReservationInput!){ cancelReservation(input:$i){ status refundStatus } }",
-                    {"i": {"reservationId": rid, "reason": "Plans changed"}})
+    out = await gql(
+        "mutation($i:CancelReservationInput!){ cancelReservation(input:$i){ status refundStatus } }",
+        {"i": {"reservationId": rid, "reason": "Plans changed"}},
+    )
     assert out["data"]["cancelReservation"]["status"] == "CANCELLED"
 
 
@@ -784,7 +906,17 @@ async def test_revert_check_out_restores_in_house_room_and_clears_cleaning():
     assert checked_out.status == "CHECKED_OUT"
     async with AsyncSessionLocal() as s:
         assert (await s.get(Room, R101)).status == "CLEANING"
-        hk_before = (await s.execute(select(HousekeepingTask).where(HousekeepingTask.room_id == R101, HousekeepingTask.status == "PENDING"))).scalars().all()
+        hk_before = (
+            (
+                await s.execute(
+                    select(HousekeepingTask).where(
+                        HousekeepingTask.room_id == R101, HousekeepingTask.status == "PENDING"
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
         assert len(hk_before) == 1
 
     # Revert check-out back to In-House -> room returns to OCCUPIED, tariff restored, pending cleaning cleared
@@ -794,7 +926,17 @@ async def test_revert_check_out_restores_in_house_room_and_clears_cleaning():
     assert common.money(reverted.grand_total) == common.money(res.grand_total)
     async with AsyncSessionLocal() as s:
         assert (await s.get(Room, R101)).status == "OCCUPIED"
-        hk_after = (await s.execute(select(HousekeepingTask).where(HousekeepingTask.room_id == R101, HousekeepingTask.status == "PENDING"))).scalars().all()
+        hk_after = (
+            (
+                await s.execute(
+                    select(HousekeepingTask).where(
+                        HousekeepingTask.room_id == R101, HousekeepingTask.status == "PENDING"
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
         assert len(hk_after) == 0
 
 
@@ -803,7 +945,9 @@ async def test_revert_check_out_blocked_when_room_reoccupied():
     await check_out(res1.id)
     await set_room_status(R101, "AVAILABLE")
     # Another guest checks into R101
-    await create(room_id=R101, check_in_date=today(), check_out_date=d(1), guest_phone=GOOD_PHONE_2, instant_check_in=True)
+    await create(
+        room_id=R101, check_in_date=today(), check_out_date=d(1), guest_phone=GOOD_PHONE_2, instant_check_in=True
+    )
     await expect_error(
         "ROOM_UNAVAILABLE",
         call(rs.revert_check_out, CLIENT_ID, OUTLET_ID, res1.id, MANAGER_ID),
@@ -839,7 +983,9 @@ async def test_occupied_room_hidden_from_cleaning_and_room_board_revert_to_clean
     # After check-out, room appears in Housekeeping Hub PENDING filter
     await check_out(res.id)
     async with AsyncSessionLocal() as s:
-        hk_pending = await bq.get_housekeeping_board(s, CLIENT_ID, OUTLET_ID, status_filter="PENDING", target_date=today())
+        hk_pending = await bq.get_housekeeping_board(
+            s, CLIENT_ID, OUTLET_ID, status_filter="PENDING", target_date=today()
+        )
     r101_tasks = [t for t in hk_pending["active_tasks"] if t.room_id == R101]
     assert len(r101_tasks) >= 1
 
@@ -847,7 +993,9 @@ async def test_occupied_room_hidden_from_cleaning_and_room_board_revert_to_clean
     await call(hs.update_housekeeping_task, CLIENT_ID, OUTLET_ID, r101_tasks[0].id, "COMPLETED", MANAGER_ID)
     async with AsyncSessionLocal() as s:
         assert (await s.get(Room, R101)).status == "AVAILABLE"
-        hk_completed = await bq.get_housekeeping_board(s, CLIENT_ID, OUTLET_ID, status_filter="COMPLETED", target_date=today())
+        hk_completed = await bq.get_housekeeping_board(
+            s, CLIENT_ID, OUTLET_ID, status_filter="COMPLETED", target_date=today()
+        )
     assert any(t.id == r101_tasks[0].id for t in hk_completed["active_tasks"])
 
     # Revert vacant room back to cleaning from Room Board -> room becomes CLEANING & new PENDING task appears
@@ -855,7 +1003,9 @@ async def test_occupied_room_hidden_from_cleaning_and_room_board_revert_to_clean
     assert reverted_task.status == "PENDING"
     async with AsyncSessionLocal() as s:
         assert (await s.get(Room, R101)).status == "CLEANING"
-        hk_after = await bq.get_housekeeping_board(s, CLIENT_ID, OUTLET_ID, status_filter="PENDING", target_date=today())
+        hk_after = await bq.get_housekeeping_board(
+            s, CLIENT_ID, OUTLET_ID, status_filter="PENDING", target_date=today()
+        )
     assert any(t.id == reverted_task.id for t in hk_after["active_tasks"])
 
     # Inspecting an older COMPLETED task must NOT release the room while the newer PENDING task is still active
@@ -866,13 +1016,17 @@ async def test_occupied_room_hidden_from_cleaning_and_room_board_revert_to_clean
 
 async def test_edit_in_house_reservation_allows_own_occupied_room():
     res1 = await create(room_id=R101, check_in_date=today(), check_out_date=d(1), instant_check_in=True)
-    await create(room_id=R102, check_in_date=today(), check_out_date=d(1), guest_phone=GOOD_PHONE_2, instant_check_in=True)
+    await create(
+        room_id=R102, check_in_date=today(), check_out_date=d(1), guest_phone=GOOD_PHONE_2, instant_check_in=True
+    )
 
     # Extending res1 in its own room R101 must show R101 as available ("Current Room") while R102 stays occupied
     async with AsyncSessionLocal() as s:
         rows = {
             r["room_id"]: r
-            for r in await bq.get_available_rooms(s, CLIENT_ID, OUTLET_ID, today(), d(4), exclude_reservation_id=res1.id)
+            for r in await bq.get_available_rooms(
+                s, CLIENT_ID, OUTLET_ID, today(), d(4), exclude_reservation_id=res1.id
+            )
         }
     assert rows[R101]["is_available"] is True
     assert rows[R101]["is_ready"] is True
@@ -888,12 +1042,12 @@ async def test_edit_in_house_reservation_allows_own_occupied_room():
 async def test_reservations_page_overstay_filter_returns_only_overstays():
     overstay_res = await create(room_id=R101, check_in_date=today(), check_out_date=d(1), instant_check_in=True)
     await backdate(overstay_res.id, d(-3), d(-1))
-    normal_res = await create(room_id=R102, check_in_date=today(), check_out_date=d(2), guest_phone=GOOD_PHONE_2, instant_check_in=True)
+    normal_res = await create(
+        room_id=R102, check_in_date=today(), check_out_date=d(2), guest_phone=GOOD_PHONE_2, instant_check_in=True
+    )
 
     async with AsyncSessionLocal() as s:
-        page = await bq.get_reservations_page(
-            s, CLIENT_ID, OUTLET_ID, target_date=today(), status_filter="OVERSTAY"
-        )
+        page = await bq.get_reservations_page(s, CLIENT_ID, OUTLET_ID, target_date=today(), status_filter="OVERSTAY")
     assert page["overstay_count"] == 1
     assert page["total_count"] == 1
     assert [r.id for r in page["items"]] == [overstay_res.id]
@@ -927,7 +1081,9 @@ async def test_housekeeping_carries_uncleaned_rooms_to_next_days_until_cleaned()
     # Once marked COMPLETED (cleaned), it disappears from next days while staying visible on today
     await call(hs.update_housekeeping_task, CLIENT_ID, OUTLET_ID, r101_tasks[0].id, "COMPLETED", MANAGER_ID)
     async with AsyncSessionLocal() as s:
-        hk_done_today = await bq.get_housekeeping_board(s, CLIENT_ID, OUTLET_ID, status_filter="COMPLETED", target_date=today())
+        hk_done_today = await bq.get_housekeeping_board(
+            s, CLIENT_ID, OUTLET_ID, status_filter="COMPLETED", target_date=today()
+        )
         hk_done_next1 = await bq.get_housekeeping_board(s, CLIENT_ID, OUTLET_ID, target_date=d(1))
         hk_done_next3 = await bq.get_housekeeping_board(s, CLIENT_ID, OUTLET_ID, target_date=d(3))
     assert any(t.id == r101_tasks[0].id for t in hk_done_today["active_tasks"])

@@ -85,8 +85,12 @@ class OperationsMutation:
         }
         async with AsyncSessionLocal() as session:
             res = await svc_create_reservation(
-                session, client_id=ctx.client_id, outlet_id=ctx.outlet_id, user_id=ctx.user_id,
-                data=data, actor_role=ctx.role,
+                session,
+                client_id=ctx.client_id,
+                outlet_id=ctx.outlet_id,
+                user_id=ctx.user_id,
+                data=data,
+                actor_role=ctx.role,
             )
             return map_reservation(res)
 
@@ -103,8 +107,13 @@ class OperationsMutation:
         ctx = get_auth_context(info)
         async with AsyncSessionLocal() as session:
             res = await svc_check_in_guest(
-                session, client_id=ctx.client_id, outlet_id=ctx.outlet_id, reservation_id=reservation_id,
-                user_id=ctx.user_id, room_id=room_id, actor_role=ctx.role,
+                session,
+                client_id=ctx.client_id,
+                outlet_id=ctx.outlet_id,
+                reservation_id=reservation_id,
+                user_id=ctx.user_id,
+                room_id=room_id,
+                actor_role=ctx.role,
                 blacklist_override_reason=blacklist_override_reason,
             )
             return map_reservation(res)
@@ -116,15 +125,17 @@ class OperationsMutation:
         ctx = get_auth_context(info)
         async with AsyncSessionLocal() as session:
             res = await svc_check_out_guest(
-                session, client_id=ctx.client_id, outlet_id=ctx.outlet_id, reservation_id=reservation_id, user_id=ctx.user_id
+                session,
+                client_id=ctx.client_id,
+                outlet_id=ctx.outlet_id,
+                reservation_id=reservation_id,
+                user_id=ctx.user_id,
             )
             return map_reservation(res)
 
     @strawberry.mutation
     @booking_errors
-    async def revert_check_out(
-        self, info: Info, reservation_id: int, reason: Optional[str] = None
-    ) -> ReservationType:
+    async def revert_check_out(self, info: Info, reservation_id: int, reason: Optional[str] = None) -> ReservationType:
         """Reverts a CHECKED_OUT reservation back to CHECKED_IN (In-House) and restores room to OCCUPIED."""
         ctx = get_auth_context(info)
         async with AsyncSessionLocal() as session:
@@ -202,8 +213,13 @@ class OperationsMutation:
         ctx = get_auth_context(info)
         async with AsyncSessionLocal() as session:
             task = await svc_update_housekeeping_task(
-                session, client_id=ctx.client_id, outlet_id=ctx.outlet_id, task_id=task_id,
-                new_status=status, user_id=ctx.user_id, notes=notes,
+                session,
+                client_id=ctx.client_id,
+                outlet_id=ctx.outlet_id,
+                task_id=task_id,
+                new_status=status,
+                user_id=ctx.user_id,
+                notes=notes,
             )
             return _task_type(task)
 
@@ -234,8 +250,13 @@ class OperationsMutation:
         ctx = get_auth_context(info)
         async with AsyncSessionLocal() as session:
             res = await svc_reassign_room(
-                session, client_id=ctx.client_id, outlet_id=ctx.outlet_id, reservation_id=reservation_id,
-                new_room_id=new_room_id, user_id=ctx.user_id, confirm_price_change=bool(confirm_price_change),
+                session,
+                client_id=ctx.client_id,
+                outlet_id=ctx.outlet_id,
+                reservation_id=reservation_id,
+                new_room_id=new_room_id,
+                user_id=ctx.user_id,
+                confirm_price_change=bool(confirm_price_change),
             )
             return map_reservation(res)
 
@@ -251,8 +272,13 @@ class OperationsMutation:
         ctx = get_auth_context(info)
         async with AsyncSessionLocal() as session:
             res = await svc_update_reservation_tags_notes(
-                session, client_id=ctx.client_id, outlet_id=ctx.outlet_id, reservation_id=reservation_id,
-                special_requests=special_requests, reservation_notes=reservation_notes, user_id=ctx.user_id,
+                session,
+                client_id=ctx.client_id,
+                outlet_id=ctx.outlet_id,
+                reservation_id=reservation_id,
+                special_requests=special_requests,
+                reservation_notes=reservation_notes,
+                user_id=ctx.user_id,
             )
             return map_reservation(res)
 
@@ -273,9 +299,23 @@ class OperationsMutation:
         if input.check_out_date is not None:
             data["check_out_date"] = require_iso_date(input.check_out_date, "check_out_date")
         for field in (
-            "guest_first_name", "guest_last_name", "guest_phone", "guest_email", "id_type", "id_number",
-            "date_of_birth", "city", "state", "purpose_of_visit", "adults_count", "children_count", "eta",
-            "rate_per_night", "special_requests", "reservation_notes", "blacklist_override_reason",
+            "guest_first_name",
+            "guest_last_name",
+            "guest_phone",
+            "guest_email",
+            "id_type",
+            "id_number",
+            "date_of_birth",
+            "city",
+            "state",
+            "purpose_of_visit",
+            "adults_count",
+            "children_count",
+            "eta",
+            "rate_per_night",
+            "special_requests",
+            "reservation_notes",
+            "blacklist_override_reason",
         ):
             val = getattr(input, field)
             if val is not None:
@@ -287,8 +327,13 @@ class OperationsMutation:
 
         async with AsyncSessionLocal() as session:
             res = await svc_update_reservation(
-                session, client_id=ctx.client_id, outlet_id=ctx.outlet_id, reservation_id=input.reservation_id,
-                user_id=ctx.user_id, data=data, actor_role=ctx.role,
+                session,
+                client_id=ctx.client_id,
+                outlet_id=ctx.outlet_id,
+                reservation_id=input.reservation_id,
+                user_id=ctx.user_id,
+                data=data,
+                actor_role=ctx.role,
             )
             return map_reservation(res)
 
@@ -299,8 +344,14 @@ class OperationsMutation:
         ctx = get_auth_context(info)
         async with AsyncSessionLocal() as session:
             res = await svc_cancel_reservation(
-                session, ctx.client_id, ctx.outlet_id, input.reservation_id, ctx.user_id, ctx.role,
-                input.reason, input.retained_amount,
+                session,
+                ctx.client_id,
+                ctx.outlet_id,
+                input.reservation_id,
+                ctx.user_id,
+                ctx.role,
+                input.reason,
+                input.retained_amount,
             )
             return map_reservation(res)
 
@@ -311,7 +362,13 @@ class OperationsMutation:
         ctx = get_auth_context(info)
         async with AsyncSessionLocal() as session:
             res = await svc_mark_no_show(
-                session, ctx.client_id, ctx.outlet_id, input.reservation_id, ctx.user_id, ctx.role,
-                input.reason, input.retained_amount,
+                session,
+                ctx.client_id,
+                ctx.outlet_id,
+                input.reservation_id,
+                ctx.user_id,
+                ctx.role,
+                input.reason,
+                input.retained_amount,
             )
             return map_reservation(res)

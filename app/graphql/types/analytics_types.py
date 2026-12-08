@@ -83,6 +83,17 @@ class VIPArrivalGuestType:
 
 
 @strawberry.type
+class GuestRetentionSummaryType:
+    new_guests_count: int
+    repeat_guests_count: int
+    new_guests_pct: float
+    repeat_guests_pct: float
+    new_guests_revenue: float
+    repeat_guests_revenue: float
+    total_guests: int
+
+
+@strawberry.type
 class DashboardAnalyticsPayload:
     target_date: str
     outlet_id: int
@@ -94,3 +105,4 @@ class DashboardAnalyticsPayload:
     housekeeping: HousekeepingSummaryType
     category_performance: List[CategoryPerformanceType]
     vip_arrivals: List[VIPArrivalGuestType]
+    guest_retention: GuestRetentionSummaryType
