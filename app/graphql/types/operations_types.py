@@ -134,6 +134,9 @@ class ReservationType:
     refund_amount: Optional[float] = None
     refund_status: Optional[str] = None
     cancellation_policy_applied: Optional[str] = None
+    registration_token: Optional[str] = None
+    registration_completed_at: Optional[str] = None
+    is_profile_complete: bool = False
 
 
 @strawberry.type
@@ -203,6 +206,7 @@ class OccupancySummaryType:
     ooo_rooms: int
     booked_count: int
     occupancy_percentage: float
+    cleaning_rooms: int = 0
 
 
 @strawberry.type
@@ -211,6 +215,7 @@ class OperationsBoardPayload:
     summary: OccupancySummaryType
     buildings: List[BuildingPayloadType]
     rooms: List[OperationsBoardRoomType]
+    filtered_total_count: Optional[int] = None
 
 
 @strawberry.type

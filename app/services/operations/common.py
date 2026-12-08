@@ -91,17 +91,21 @@ def money(value: Any) -> Decimal:
 
 
 def calculate_gst_tax_rate(nightly_rate: Decimal) -> Decimal:
-    """Computes Indian GST: 12% for < 7,500/night; 18% for >= 7,500/night."""
-    if Decimal(str(nightly_rate)) >= Decimal("7500.00"):
+    """Computes Indian GST default: 5% for <= 7,500/night; 18% for > 7,500/night."""
+    if Decimal(str(nightly_rate)) > Decimal("7500.00"):
         return Decimal("18.00")
-    return Decimal("12.00")
+    return Decimal("5.00")
 
 
-def compute_room_charges(rate_per_night: Any, nights: int) -> Tuple[Decimal, Decimal, Decimal, Decimal]:
+def compute_room_charges(
+    rate_per_night: Any,
+    nights: int,
+    tax_rate_override: Optional[Decimal] = None,
+) -> Tuple[Decimal, Decimal, Decimal, Decimal]:
     """Authoritative tariff math: returns (total_room_charges, tax_rate, tax_amount, grand_total), ROUND_HALF_UP."""
     rate = money(rate_per_night)
     total = money(rate * nights)
-    tax_rate = calculate_gst_tax_rate(rate)
+    tax_rate = money(tax_rate_override) if tax_rate_override is not None else calculate_gst_tax_rate(rate)
     tax = money(total * tax_rate / Decimal("100"))
     return total, tax_rate, tax, money(total + tax)
 

@@ -130,6 +130,14 @@ def map_reservation(res, room_number_override: object = _UNSET) -> ReservationTy
         refund_amount=float(res.refund_amount) if getattr(res, "refund_amount", None) is not None else None,
         refund_status=getattr(res, "refund_status", None),
         cancellation_policy_applied=getattr(res, "cancellation_policy_applied", None),
+        registration_token=getattr(res, "registration_token", None),
+        registration_completed_at=(
+            res.registration_completed_at.isoformat() if getattr(res, "registration_completed_at", None) else None
+        ),
+        is_profile_complete=bool(
+            getattr(res, "registration_completed_at", None)
+            or (res.guest and getattr(res.guest, "id_type", None) and getattr(res.guest, "id_number", None))
+        ),
     )
 
 
@@ -187,6 +195,10 @@ class OperationsQuery:
         date_str: str,
         building_id: Optional[int] = None,
         floor_id: Optional[int] = None,
+        status_filter: Optional[str] = None,
+        search: Optional[str] = None,
+        limit: Optional[int] = None,
+        offset: int = 0,
     ) -> OperationsBoardPayload:
         """Fetch daily operations board grouped by building and floor."""
         ctx = get_auth_context(info)
@@ -200,6 +212,10 @@ class OperationsQuery:
                 target_date=target_date,
                 building_id=building_id,
                 floor_id=floor_id,
+                status_filter=status_filter,
+                search=search,
+                limit=limit,
+                offset=offset,
             )
 
             buildings = [
@@ -235,7 +251,13 @@ class OperationsQuery:
 
             summary = OccupancySummaryType(**raw["summary"])
 
-            return OperationsBoardPayload(date=raw["date"], summary=summary, buildings=buildings, rooms=rooms)
+            return OperationsBoardPayload(
+                date=raw["date"],
+                summary=summary,
+                buildings=buildings,
+                rooms=rooms,
+                filtered_total_count=raw.get("filtered_total_count"),
+            )
 
     @strawberry.field
     @booking_errors

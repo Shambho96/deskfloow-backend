@@ -1,4 +1,5 @@
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta, timezone
+import secrets
 from decimal import Decimal
 from typing import Optional, Dict, Any, List, Tuple
 
@@ -15,6 +16,7 @@ from app.models.folio import GuestFolio, FolioLineItem, FolioPayment
 from app.models.housekeeping import HousekeepingTask, MaintenanceTicket
 from app.models.audit_log import OperationalAuditLog
 from app.services.idempotency_service import check_or_lock_idempotency, finalize_idempotency
+from app.services.tax_service import compute_room_charges_for_outlet, resolve_gst_rate
 from app.services.operations.common import (
     ACTIVE_STAY_STATUSES,
     BLACKLIST_OVERRIDE_ROLES,
@@ -338,9 +340,15 @@ def refund_due(folio: Optional[GuestFolio]) -> Decimal:
     return max(ZERO, money(folio.paid_amount) - money(folio.grand_total))
 
 
-def _apply_room_pricing(res: Reservation, folio: Optional[GuestFolio], rate: Decimal, nights: int) -> None:
+def _apply_room_pricing(
+    res: Reservation,
+    folio: Optional[GuestFolio],
+    rate: Decimal,
+    nights: int,
+    tax_rate_override: Optional[Decimal] = None,
+) -> None:
     """Single authoritative tariff + folio recomputation. Never hides an overpayment (refund due is derived)."""
-    total, tax_rate, tax, grand = compute_room_charges(rate, nights)
+    total, tax_rate, tax, grand = compute_room_charges(rate, nights, tax_rate_override=tax_rate_override)
     res.rate_per_night = money(rate)
     res.total_room_charges = total
     res.tax_amount = tax
@@ -613,7 +621,7 @@ async def create_reservation(
     if rate < ZERO:
         raise BookingError("Room rate per night cannot be negative.", "INVALID_RATE")
     nights = (check_out - check_in).days
-    total, tax_rate, tax, grand = compute_room_charges(rate, nights)
+    total, tax_rate, tax, grand = await compute_room_charges_for_outlet(session, outlet_id, rate, nights)
 
     advance = money(data.get("advance_payment") or 0)
     if advance < ZERO:
@@ -646,6 +654,8 @@ async def create_reservation(
         grand_total=grand,
         paid_amount=ZERO,
         idempotency_key=idempotency_key,
+        registration_token=secrets.token_urlsafe(24),
+        registration_token_expires_at=datetime.combine(check_out + timedelta(days=1), time.max, tzinfo=timezone.utc),
     )
     session.add(res)
     await session.flush()
@@ -1158,7 +1168,10 @@ async def reassign_room(
     if quote["category_changed"]:
         res.category_id = target_category.id
         res.category = target_category
-        _apply_room_pricing(res, _primary_folio(res), quote["new_rate"], quote["nights"])
+        resolved_tax_rate = await resolve_gst_rate(session, outlet_id, "ROOM_CHARGE", quote["new_rate"])
+        _apply_room_pricing(
+            res, _primary_folio(res), quote["new_rate"], quote["nights"], tax_rate_override=resolved_tax_rate
+        )
 
     if res.status == "CHECKED_IN":
         if old_room_id and old_room_id in rooms:
@@ -1426,7 +1439,8 @@ async def update_reservation(
 
     nights = (new_co - new_ci).days
     if dates_changed or category_changed or rate != money(res.rate_per_night):
-        _apply_room_pricing(res, _primary_folio(res), rate, nights)
+        resolved_tax_rate = await resolve_gst_rate(session, outlet_id, "ROOM_CHARGE", rate)
+        _apply_room_pricing(res, _primary_folio(res), rate, nights, tax_rate_override=resolved_tax_rate)
 
     after = _snapshot(res)
     if category_changed:

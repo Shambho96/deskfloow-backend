@@ -146,7 +146,8 @@ async def add_folio_charge(
     try:
         unit_price = money(data["unit_price"])
         quantity = int(data.get("quantity") or 1)
-        tax_rate = money(data.get("tax_rate") if data.get("tax_rate") is not None else Decimal("5.00"))
+        explicit_tax = data.get("tax_rate")
+        tax_rate = money(explicit_tax) if explicit_tax is not None else Decimal("5.00")
     except Exception:
         raise BookingError("Enter valid charge amount, quantity, and tax rate.", "INVALID_AMOUNT")
 
@@ -162,6 +163,11 @@ async def add_folio_charge(
     ).first()
     if not folio_row or folio_row.client_id != client_id or folio_row.outlet_id != outlet_id:
         raise BookingError("Folio not found.", "FOLIO_NOT_FOUND")
+
+    if explicit_tax is None:
+        from app.services.tax_service import resolve_gst_rate
+
+        tax_rate = await resolve_gst_rate(session, int(folio_row.outlet_id), category, unit_price)
 
     res = (
         (await session.execute(select(Reservation).where(Reservation.id == folio_row.reservation_id).with_for_update()))
