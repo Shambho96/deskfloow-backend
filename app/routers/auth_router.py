@@ -42,7 +42,7 @@ async def get_my_outlets(
         select(Outlet)
         .join(UserClientOutletMapping, UserClientOutletMapping.outlet_id == Outlet.id)
         .where(UserClientOutletMapping.user_id == ctx.user_id, Outlet.is_active == True)
-        .order_by(Outlet.name.asc())
+        .order_by(Outlet.created_at.desc(), Outlet.id.desc())
     )
     result = await db.execute(query)
     outlets = result.scalars().all()

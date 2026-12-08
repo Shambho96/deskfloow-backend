@@ -88,6 +88,13 @@ class Reservation(Base):
     paid_amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0.00"), nullable=False)
 
     cancellation_reason: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    cancelled_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancelled_by_user_id: Mapped[Optional[int]] = mapped_column(BigInteger, ForeignKey("users.id"), nullable=True)
+    cancellation_fee: Mapped[Optional[Decimal]] = mapped_column(Numeric(12, 2), nullable=True)
+    refund_amount: Mapped[Optional[Decimal]] = mapped_column(Numeric(12, 2), nullable=True)
+    # NOT_APPLICABLE | PENDING_MANUAL_REFUND (refund is paid outside the PMS)
+    refund_status: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+    cancellation_policy_applied: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
     idempotency_key: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
 
     guest: Mapped["Guest"] = relationship("Guest", back_populates="reservations")
@@ -101,6 +108,10 @@ class Reservation(Base):
         UniqueConstraint("outlet_id", "reservation_code", name="uq_reservation_code_outlet"),
         UniqueConstraint("outlet_id", "idempotency_key", name="uq_reservation_idempotency"),
         CheckConstraint("check_out_date > check_in_date", name="chk_reservation_dates"),
+        CheckConstraint("adults_count >= 1 AND children_count >= 0", name="chk_reservation_guest_counts"),
+        CheckConstraint(
+            "status IN ('RESERVED','CHECKED_IN','CHECKED_OUT','CANCELLED','NO_SHOW')", name="chk_reservation_status"
+        ),
         Index("ix_res_outlet_dates", "outlet_id", "check_in_date", "check_out_date"),
         Index("ix_res_room_status", "room_id", "status"),
         Index("ix_res_status", "outlet_id", "status"),

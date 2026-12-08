@@ -1,5 +1,5 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from typing import List
+from typing import List, Optional
 import os
 
 
@@ -24,6 +24,10 @@ class Settings(BaseSettings):
 
     DATABASE_URL: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/DeskFloow_db"
     SQL_ECHO: bool = False
+
+    # IANA timezone used to derive hotel business dates (e.g. "Asia/Kolkata").
+    # When unset, the server's local date is used (pre-existing behaviour).
+    PROPERTY_TIMEZONE: Optional[str] = None
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
