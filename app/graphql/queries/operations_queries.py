@@ -138,6 +138,8 @@ def map_reservation(res, room_number_override: object = _UNSET) -> ReservationTy
             getattr(res, "registration_completed_at", None)
             or (res.guest and getattr(res.guest, "id_type", None) and getattr(res.guest, "id_number", None))
         ),
+        meal_plan_id=int(res.meal_plan_id) if getattr(res, "meal_plan_id", None) else None,
+        meal_charges_total=float(getattr(res, "meal_charges_total", 0) or 0),
     )
 
 

@@ -10,7 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 import asyncio
 from sqlalchemy import text
 from app.config import settings
-from app.routers import auth_router, reporting_router, guest_registration_router, budget_router, tax_router
+from app.routers import auth_router, reporting_router
 from app.core.db_check import check_database_connection
 from app.db.session import engine
 
@@ -121,9 +121,6 @@ graphql_app = GraphQLRouter(
 # Include Routers
 app.include_router(auth_router.router)
 app.include_router(reporting_router.router)
-app.include_router(guest_registration_router.router)
-app.include_router(budget_router.router)
-app.include_router(tax_router.router)
 app.include_router(graphql_app, prefix="/graphql", tags=["GraphQL IDE"])
 
 

@@ -82,6 +82,7 @@ class OperationsMutation:
             "state": input.state,
             "instant_check_in": bool(input.instant_check_in),
             "blacklist_override_reason": input.blacklist_override_reason,
+            "meal_plan_id": input.meal_plan_id,
         }
         async with AsyncSessionLocal() as session:
             res = await svc_create_reservation(

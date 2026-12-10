@@ -99,6 +99,10 @@ class Reservation(Base):
     registration_token: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, unique=True, index=True)
     registration_token_expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     registration_completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    meal_plan_id: Mapped[Optional[int]] = mapped_column(
+        BigInteger, ForeignKey("meal_plans.id", ondelete="SET NULL"), nullable=True
+    )
+    meal_charges_total: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0.00"), nullable=False)
 
     guest: Mapped["Guest"] = relationship("Guest", back_populates="reservations")
     room: Mapped[Optional["Room"]] = relationship("Room")

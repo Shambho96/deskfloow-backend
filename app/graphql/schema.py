@@ -8,12 +8,14 @@ from app.graphql.queries.guest_queries import GuestQuery
 from app.graphql.queries.analytics_queries import AnalyticsQuery
 from app.graphql.queries.reporting_queries import ReportingQuery
 from app.graphql.queries.report_automation_queries import ReportAutomationQuery
+from app.graphql.queries.settings_ops_queries import SettingsOpsQuery
 from app.graphql.mutations.user_mutations import UserMutation
 from app.graphql.mutations.room_mutations import RoomMutation
 from app.graphql.mutations.operations_mutations import OperationsMutation
 from app.graphql.mutations.guest_mutations import GuestMutation
 from app.graphql.mutations.reporting_mutations import ReportingMutation
 from app.graphql.mutations.report_automation_mutations import ReportAutomationMutation
+from app.graphql.mutations.settings_ops_mutations import SettingsOpsMutation
 from app.graphql.logging_extension import GraphQLLoggerExtension
 
 
@@ -26,6 +28,7 @@ class Query(
     AnalyticsQuery,
     ReportingQuery,
     ReportAutomationQuery,
+    SettingsOpsQuery,
 ):
     """Root GraphQL Query Schema."""
 
@@ -40,6 +43,7 @@ class Mutation(
     GuestMutation,
     ReportingMutation,
     ReportAutomationMutation,
+    SettingsOpsMutation,
 ):
     """Root GraphQL Mutation Schema."""
 

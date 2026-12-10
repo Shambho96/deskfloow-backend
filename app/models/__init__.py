@@ -19,6 +19,7 @@ from app.models.report_automation import ReportAutomation, ReportAutomationLog
 from app.models.hotel_config import HotelSpecialRequest, HotelGuestTag
 from app.models.budget import HotelBudget, CustomBudgetMetric
 from app.models.tax import OutletTaxSettings, OutletTaxRule
+from app.models.meal_plan import MealType, MealPlan, MealPlanRule
 
 __all__ = [
     "Client",
@@ -50,4 +51,7 @@ __all__ = [
     "CustomBudgetMetric",
     "OutletTaxSettings",
     "OutletTaxRule",
+    "MealType",
+    "MealPlan",
+    "MealPlanRule",
 ]
