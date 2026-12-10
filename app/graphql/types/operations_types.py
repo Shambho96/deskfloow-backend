@@ -137,6 +137,8 @@ class ReservationType:
     registration_token: Optional[str] = None
     registration_completed_at: Optional[str] = None
     is_profile_complete: bool = False
+    meal_plan_id: Optional[int] = None
+    meal_charges_total: float = 0.0
 
 
 @strawberry.type
@@ -314,6 +316,7 @@ class CreateReservationInput:
     state: Optional[str] = None
     instant_check_in: Optional[bool] = False
     blacklist_override_reason: Optional[str] = None
+    meal_plan_id: Optional[int] = None
 
 
 @strawberry.input

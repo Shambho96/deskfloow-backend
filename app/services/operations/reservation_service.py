@@ -623,11 +623,36 @@ async def create_reservation(
     nights = (check_out - check_in).days
     total, tax_rate, tax, grand = await compute_room_charges_for_outlet(session, outlet_id, rate, nights)
 
+    meal_plan_id = data.get("meal_plan_id")
+    meal_items: List[Dict[str, Any]] = []
+    meal_sub = ZERO
+    meal_tax = ZERO
+    meal_grand = ZERO
+    if meal_plan_id:
+        from app.services.meal_plan_service import calculate_meal_plan_charges
+
+        _, meal_items, meal_sub, meal_tax, meal_grand = await calculate_meal_plan_charges(
+            session,
+            outlet_id,
+            int(meal_plan_id),
+            check_in,
+            check_out,
+            adults,
+            children,
+            rate,
+        )
+
+    combined_tax = money(tax + meal_tax)
+    combined_grand = money(grand + meal_grand)
+    combined_sub = money(total + meal_sub)
+
     advance = money(data.get("advance_payment") or 0)
     if advance < ZERO:
         raise BookingError("Advance payment cannot be negative.", "INVALID_AMOUNT")
-    if advance > grand:
-        raise BookingError(f"Advance payment (₹{advance}) cannot exceed the booking total (₹{grand}).", "OVERPAYMENT")
+    if advance > combined_grand:
+        raise BookingError(
+            f"Advance payment (₹{advance}) cannot exceed the booking total (₹{combined_grand}).", "OVERPAYMENT"
+        )
 
     res = Reservation(
         reservation_code=await generate_unique_code(
@@ -650,12 +675,14 @@ async def create_reservation(
         reservation_notes=(data.get("reservation_notes") or "").strip() or None,
         rate_per_night=rate,
         total_room_charges=total,
-        tax_amount=tax,
-        grand_total=grand,
+        tax_amount=combined_tax,
+        grand_total=combined_grand,
         paid_amount=ZERO,
         idempotency_key=idempotency_key,
         registration_token=secrets.token_urlsafe(24),
         registration_token_expires_at=datetime.combine(check_out + timedelta(days=1), time.max, tzinfo=timezone.utc),
+        meal_plan_id=int(meal_plan_id) if meal_plan_id else None,
+        meal_charges_total=meal_grand,
     )
     session.add(res)
     await session.flush()
@@ -669,11 +696,11 @@ async def create_reservation(
         reservation_id=res.id,
         guest_id=guest.id,
         status="OPEN",
-        subtotal=total,
-        tax_total=tax,
-        grand_total=grand,
+        subtotal=combined_sub,
+        tax_total=combined_tax,
+        grand_total=combined_grand,
         paid_amount=ZERO,
-        balance_due=grand,
+        balance_due=combined_grand,
     )
     session.add(folio)
     await session.flush()
@@ -693,6 +720,23 @@ async def create_reservation(
             posted_at=utc_now(),
         )
     )
+    for m_item in meal_items:
+        session.add(
+            FolioLineItem(
+                client_id=client_id,
+                outlet_id=outlet_id,
+                folio_id=folio.id,
+                charge_category=m_item["charge_category"],
+                description=m_item["description"],
+                unit_price=m_item["unit_price"],
+                quantity=m_item["quantity"],
+                tax_rate=m_item["tax_rate"],
+                tax_amount=m_item["tax_amount"],
+                total_amount=m_item["total_amount"],
+                posted_by_user_id=user_id,
+                posted_at=utc_now(),
+            )
+        )
 
     if advance > ZERO:
         session.add(
