@@ -20,6 +20,7 @@ from app.models.hotel_config import HotelSpecialRequest, HotelGuestTag
 from app.models.budget import HotelBudget, CustomBudgetMetric
 from app.models.tax import OutletTaxSettings, OutletTaxRule
 from app.models.meal_plan import MealType, MealPlan, MealPlanRule
+from app.models.pos import PosFloor, PosMenuCategory, PosMenuItem, PosTable
 
 __all__ = [
     "Client",
@@ -54,4 +55,8 @@ __all__ = [
     "MealType",
     "MealPlan",
     "MealPlanRule",
+    "PosFloor",
+    "PosMenuCategory",
+    "PosMenuItem",
+    "PosTable",
 ]
