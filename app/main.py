@@ -5,8 +5,9 @@ verify_python_version(abort_on_fail=True)
 
 import time
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from app.core.pos_ws import pos_ws_manager
 import asyncio
 from sqlalchemy import text
 from app.config import settings
@@ -122,6 +123,18 @@ graphql_app = GraphQLRouter(
 app.include_router(auth_router.router)
 app.include_router(reporting_router.router)
 app.include_router(graphql_app, prefix="/graphql", tags=["GraphQL IDE"])
+
+
+@app.websocket("/ws/pos/{outlet_id}")
+async def pos_realtime_ws(websocket: WebSocket, outlet_id: int):
+    await pos_ws_manager.connect(outlet_id, websocket)
+    try:
+        while True:
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        pos_ws_manager.disconnect(outlet_id, websocket)
+    except Exception:
+        pos_ws_manager.disconnect(outlet_id, websocket)
 
 
 @app.get("/", tags=["Health Check"])

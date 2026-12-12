@@ -130,7 +130,7 @@ def map_reservation(res, room_number_override: object = _UNSET) -> ReservationTy
         refund_amount=float(res.refund_amount) if getattr(res, "refund_amount", None) is not None else None,
         refund_status=getattr(res, "refund_status", None),
         cancellation_policy_applied=getattr(res, "cancellation_policy_applied", None),
-        registration_token=getattr(res, "registration_token", None),
+        registration_token=getattr(res, "registration_token", None) or getattr(res, "pos_order_token", None),
         registration_completed_at=(
             res.registration_completed_at.isoformat() if getattr(res, "registration_completed_at", None) else None
         ),

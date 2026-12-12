@@ -120,3 +120,107 @@ class PosTableInput:
     table_number: str
     capacity: int = 4
     display_order: Optional[int] = None
+
+
+@strawberry.type
+class PosOrderItemGql:
+    id: int
+    order_id: int
+    menu_item_id: Optional[int]
+    item_name: str
+    quantity: int
+    unit_price: float
+    tax_rate: float
+    total_amount: float
+    special_instructions: Optional[str]
+    item_type: str
+    station: str
+    status: str
+    kot_number: Optional[str]
+
+
+@strawberry.type
+class PosOrderGql:
+    id: int
+    order_number: str
+    channel: str
+    status: str
+    created_at: str
+    table_id: Optional[int]
+    table_number: Optional[str]
+    reservation_id: Optional[int]
+    room_number: Optional[str]
+    guest_name: str
+    guest_phone: Optional[str]
+    guest_tags: List[str]
+    seated_guests: Optional[int]
+    server_name: Optional[str]
+    items: List[PosOrderItemGql]
+    subtotal: float
+    tax_amount: float
+    discount_amount: float
+    grand_total: float
+    payment_status: str
+    payment_method: Optional[str]
+    folio_id: Optional[int]
+    settled_at: Optional[str]
+    guest_received_at: Optional[str]
+    notes: Optional[str]
+
+
+@strawberry.type
+class PosKotTicketGql:
+    id: int
+    kot_number: str
+    order_id: int
+    order_number: str
+    order_channel: str
+    station: str
+    status: str
+    created_at: str
+    table_number: Optional[str]
+    room_number: Optional[str]
+    guest_name: Optional[str]
+    guest_tags: List[str]
+    items: List[PosOrderItemGql]
+    notes: Optional[str]
+    dispatched_at: Optional[str]
+
+
+@strawberry.type
+class GuestQrMenuGql:
+    outlet_id: int
+    reservation_id: int
+    room_number: str
+    guest_name: str
+    categories: List[PosMenuCategoryGql]
+    items: List[PosMenuItemGql]
+    active_orders: List[PosOrderGql]
+
+
+@strawberry.input
+class PosOrderLineInput:
+    menu_item_id: int
+    quantity: int = 1
+    notes: Optional[str] = None
+
+
+@strawberry.input
+class FirePosOrderInput:
+    channel: str = "DINE_IN"
+    items: List[PosOrderLineInput]
+    table_id: Optional[int] = None
+    reservation_id: Optional[int] = None
+    room_number: Optional[str] = None
+    guest_name: Optional[str] = None
+    guest_phone: Optional[str] = None
+    seated_guests: Optional[int] = None
+    notes: Optional[str] = None
+
+
+@strawberry.input
+class SettlePosOrderInput:
+    order_id: int
+    payment_method: str
+    reference_number: Optional[str] = None
+    discount_amount: float = 0.0

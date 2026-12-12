@@ -97,6 +97,7 @@ class Reservation(Base):
     cancellation_policy_applied: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
     idempotency_key: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     registration_token: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, unique=True, index=True)
+    pos_order_token: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, unique=True, index=True)
     registration_token_expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     registration_completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     meal_plan_id: Mapped[Optional[int]] = mapped_column(
