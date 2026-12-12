@@ -389,9 +389,7 @@ async def settle_pos_order(
 
         taxable_net = max(Decimal("0.00"), Decimal(str(order.subtotal)) - disc)
         eff_tax_rate = (
-            round(float(order.tax_amount) / float(taxable_net) * 100, 2)
-            if taxable_net > Decimal("0.00")
-            else 0.0
+            round(float(order.tax_amount) / float(taxable_net) * 100, 2) if taxable_net > Decimal("0.00") else 0.0
         )
         await add_folio_charge(
             db,
