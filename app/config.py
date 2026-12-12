@@ -1,6 +1,6 @@
-from pydantic_settings import BaseSettings, SettingsConfigDict
 from typing import List, Optional
-import os
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
@@ -28,6 +28,13 @@ class Settings(BaseSettings):
     # IANA timezone used to derive hotel business dates (e.g. "Asia/Kolkata").
     # When unset, the server's local date is used (pre-existing behaviour).
     PROPERTY_TIMEZONE: Optional[str] = None
+
+    # AWS S3 Media Storage
+    AWS_ACCESS_KEY_ID: Optional[str] = None
+    AWS_SECRET_ACCESS_KEY: Optional[str] = None
+    AWS_REGION: str = "ap-southeast-2"
+    AWS_S3_BUCKET: Optional[str] = None
+    AWS_S3_PUBLIC_BASE_URL: Optional[str] = None
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
