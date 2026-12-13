@@ -1,4 +1,4 @@
-from typing import List
+from typing import List, Optional
 
 import strawberry
 from strawberry.types import Info
@@ -14,12 +14,14 @@ from app.graphql.types.pos_types import (
     PosMenuCategoryGql,
     PosMenuItemGql,
     PosOrderGql,
+    PosOrderHistoryPageGql,
+    PosOrderHistorySummaryGql,
     PosOrderItemGql,
     PosTableGql,
 )
 from app.services.pos_guest_qr_service import get_guest_qr_menu
 from app.services.pos_menu_service import get_pos_menu
-from app.services.pos_order_service import get_pos_kots, get_pos_orders
+from app.services.pos_order_service import get_pos_kots, get_pos_order_history, get_pos_orders
 from app.services.pos_table_service import get_pos_floor_plan
 
 
@@ -182,6 +184,47 @@ class PosQuery:
         async with AsyncSessionLocal() as db:
             rows = await get_pos_orders(db, int(ctx.outlet_id), include_settled=include_settled)
             return [_to_order_gql(o) for o in rows]
+
+    @strawberry.field
+    async def pos_order_history(
+        self,
+        info: Info,
+        from_date: Optional[str] = None,
+        to_date: Optional[str] = None,
+        channel: Optional[str] = None,
+        status: Optional[str] = None,
+        payment_method: Optional[str] = None,
+        search: Optional[str] = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> PosOrderHistoryPageGql:
+        ctx = get_auth_context(info)
+        async with AsyncSessionLocal() as db:
+            res = await get_pos_order_history(
+                db=db,
+                outlet_id=int(ctx.outlet_id),
+                from_date=from_date,
+                to_date=to_date,
+                channel=channel,
+                status=status,
+                payment_method=payment_method,
+                search=search,
+                limit=limit,
+                offset=offset,
+            )
+            s = res["summary"]
+            return PosOrderHistoryPageGql(
+                orders=[_to_order_gql(o) for o in res["orders"]],
+                total_count=res["total_count"],
+                has_more=res["has_more"],
+                summary=PosOrderHistorySummaryGql(
+                    total_orders=s["total_orders"],
+                    total_revenue=s["total_revenue"],
+                    room_folio_total=s["room_folio_total"],
+                    direct_paid_total=s["direct_paid_total"],
+                    unpaid_amount=s["unpaid_amount"],
+                ),
+            )
 
     @strawberry.field
     async def pos_kots(self, info: Info, include_dispatched: bool = False) -> List[PosKotTicketGql]:

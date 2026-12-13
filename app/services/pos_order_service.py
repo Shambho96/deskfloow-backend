@@ -1,9 +1,9 @@
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import date, datetime, time, timezone
 from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy import select
+from sqlalchemy import and_, case, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -446,3 +446,163 @@ async def settle_pos_order(
     return (
         await db.execute(select(PosOrder).options(selectinload(PosOrder.items)).where(PosOrder.id == order.id))
     ).scalar_one()
+
+
+async def get_pos_order_history(
+    db: AsyncSession,
+    outlet_id: int,
+    from_date: Optional[str] = None,
+    to_date: Optional[str] = None,
+    channel: Optional[str] = None,
+    status: Optional[str] = None,
+    payment_method: Optional[str] = None,
+    search: Optional[str] = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> Dict[str, Any]:
+    conditions = [PosOrder.outlet_id == outlet_id]
+
+    if from_date and from_date.strip():
+        try:
+            d_from = date.fromisoformat(from_date.strip()[:10])
+            conditions.append(PosOrder.created_at >= datetime.combine(d_from, time.min, tzinfo=timezone.utc))
+        except ValueError:
+            pass
+    if to_date and to_date.strip():
+        try:
+            d_to = date.fromisoformat(to_date.strip()[:10])
+            conditions.append(PosOrder.created_at <= datetime.combine(d_to, time.max, tzinfo=timezone.utc))
+        except ValueError:
+            pass
+
+    norm_channel = (channel or "").strip().upper()
+    if norm_channel and norm_channel != "ALL":
+        conditions.append(PosOrder.channel == norm_channel)
+
+    norm_status = (status or "").strip().upper()
+    if norm_status and norm_status != "ALL":
+        if norm_status == "ON_THE_WAY":
+            conditions.append(
+                and_(
+                    PosOrder.status == "SERVED",
+                    PosOrder.guest_received_at.is_(None),
+                    PosOrder.channel.in_(["GUEST_QR", "ROOM_SERVICE"]),
+                )
+            )
+        elif norm_status == "SERVED":
+            conditions.append(
+                or_(
+                    PosOrder.guest_received_at.is_not(None),
+                    and_(
+                        PosOrder.status == "SERVED",
+                        PosOrder.channel.notin_(["GUEST_QR", "ROOM_SERVICE"]),
+                    ),
+                )
+            )
+        else:
+            conditions.append(PosOrder.status == norm_status)
+
+    norm_pay = (payment_method or "").strip().upper()
+    if norm_pay and norm_pay != "ALL":
+        if norm_pay == "UNPAID":
+            conditions.append(PosOrder.payment_status == "UNPAID")
+        else:
+            conditions.append(PosOrder.payment_method == norm_pay)
+
+    clean_q = (search or "").strip()
+    if clean_q:
+        pat = f"%{clean_q}%"
+        item_match = exists(
+            select(PosOrderItem.id).where(
+                PosOrderItem.order_id == PosOrder.id,
+                PosOrderItem.item_name.ilike(pat),
+            )
+        )
+        conditions.append(
+            or_(
+                PosOrder.order_number.ilike(pat),
+                PosOrder.guest_name.ilike(pat),
+                PosOrder.guest_phone.ilike(pat),
+                PosOrder.room_number.ilike(pat),
+                PosOrder.table_number.ilike(pat),
+                item_match,
+            )
+        )
+
+    where_clause = and_(*conditions)
+    agg_stmt = select(
+        func.count(PosOrder.id),
+        func.coalesce(
+            func.sum(case((PosOrder.status != "CANCELLED", PosOrder.grand_total), else_=Decimal("0.00"))),
+            Decimal("0.00"),
+        ),
+        func.coalesce(
+            func.sum(
+                case(
+                    (
+                        and_(PosOrder.status != "CANCELLED", PosOrder.payment_status == "POSTED_TO_ROOM"),
+                        PosOrder.grand_total,
+                    ),
+                    else_=Decimal("0.00"),
+                )
+            ),
+            Decimal("0.00"),
+        ),
+        func.coalesce(
+            func.sum(
+                case(
+                    (
+                        and_(PosOrder.status != "CANCELLED", PosOrder.payment_status == "PAID"),
+                        PosOrder.grand_total,
+                    ),
+                    else_=Decimal("0.00"),
+                )
+            ),
+            Decimal("0.00"),
+        ),
+        func.coalesce(
+            func.sum(
+                case(
+                    (
+                        and_(PosOrder.status != "CANCELLED", PosOrder.payment_status == "UNPAID"),
+                        PosOrder.grand_total,
+                    ),
+                    else_=Decimal("0.00"),
+                )
+            ),
+            Decimal("0.00"),
+        ),
+    ).where(where_clause)
+
+    agg_row = (await db.execute(agg_stmt)).one()
+    total_count = int(agg_row[0] or 0)
+    safe_limit = min(max(1, int(limit)), 200)
+    safe_offset = max(0, int(offset))
+
+    rows = (
+        (
+            await db.execute(
+                select(PosOrder)
+                .options(selectinload(PosOrder.items))
+                .where(where_clause)
+                .order_by(PosOrder.created_at.desc(), PosOrder.id.desc())
+                .limit(safe_limit)
+                .offset(safe_offset)
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+    return {
+        "orders": list(rows),
+        "total_count": total_count,
+        "has_more": (safe_offset + len(rows)) < total_count,
+        "summary": {
+            "total_orders": total_count,
+            "total_revenue": float(agg_row[1] or 0),
+            "room_folio_total": float(agg_row[2] or 0),
+            "direct_paid_total": float(agg_row[3] or 0),
+            "unpaid_amount": float(agg_row[4] or 0),
+        },
+    }

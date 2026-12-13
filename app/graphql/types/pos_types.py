@@ -224,3 +224,20 @@ class SettlePosOrderInput:
     payment_method: str
     reference_number: Optional[str] = None
     discount_amount: float = 0.0
+
+
+@strawberry.type
+class PosOrderHistorySummaryGql:
+    total_orders: int
+    total_revenue: float
+    room_folio_total: float
+    direct_paid_total: float
+    unpaid_amount: float
+
+
+@strawberry.type
+class PosOrderHistoryPageGql:
+    orders: List[PosOrderGql]
+    total_count: int
+    has_more: bool
+    summary: PosOrderHistorySummaryGql
