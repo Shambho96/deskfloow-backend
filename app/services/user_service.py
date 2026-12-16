@@ -5,7 +5,7 @@ from fastapi import HTTPException, status
 from typing import Optional, List, Dict, Any, Union
 from app.models import User, UserClientOutletMapping, Outlet
 from app.core.security import (
-    hash_password,
+    hash_password_async,
     encrypt_phone,
     decrypt_phone,
     hash_phone_blind,
@@ -84,7 +84,7 @@ async def create_team_member(db: AsyncSession, ctx: UserContext, req: UserCreate
 
     # 4. Hash password & Encrypt phone
     if can_login and req.password:
-        pwd_hash = hash_password(req.password)
+        pwd_hash = await hash_password_async(req.password)
     else:
         pwd_hash = "STAFF_NO_WEB_LOGIN"
 
@@ -275,6 +275,14 @@ async def get_team_member_by_id(db: AsyncSession, ctx: UserContext, user_id: Uni
         )
 
     user_obj, assigned_outlets = row
+    if ctx.role == "MANAGER":
+        caller_outlets = set(int(x) for x in (ctx.allowed_outlets or [ctx.outlet_id]))
+        target_outlets = set(int(x) for x in (assigned_outlets or []))
+        if not (caller_outlets & target_outlets):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: Team member does not belong to your assigned outlets.",
+            )
     decrypted_phone = decrypt_phone(user_obj.phone_encrypted) if user_obj.phone_encrypted else ""
 
     return UserMemberResponse(
@@ -311,12 +319,25 @@ async def toggle_team_member_status(
             detail=f"Team member with ID '{user_id}' not found.",
         )
 
-    # Manager cannot modify another Manager or Owner
-    if ctx.role == "MANAGER" and target_user.role in ("MANAGER", "OWNER"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Managers cannot modify Manager or Owner accounts.",
+    # Manager cannot modify another Manager or Owner, or Staff outside their outlets
+    if ctx.role == "MANAGER":
+        if target_user.role in ("MANAGER", "OWNER"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Managers cannot modify Manager or Owner accounts.",
+            )
+        caller_outlets = [int(x) for x in (ctx.allowed_outlets or [ctx.outlet_id])]
+        outlet_match = await db.execute(
+            select(UserClientOutletMapping.id).where(
+                UserClientOutletMapping.user_id == target_user.id,
+                UserClientOutletMapping.outlet_id.in_(caller_outlets),
+            )
         )
+        if not outlet_match.scalars().first():
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: Team member does not belong to your assigned outlets.",
+            )
 
     target_user.is_active = is_active
     await db.commit()
@@ -370,6 +391,13 @@ async def update_team_member(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Managers cannot modify Manager or Owner accounts.",
             )
+        caller_outlets = set(int(x) for x in (ctx.allowed_outlets or [ctx.outlet_id]))
+        target_outlets = set(int(x) for x in (current_assigned_outlets or []))
+        if not (caller_outlets & target_outlets):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: Team member does not belong to your assigned outlets.",
+            )
         if req.role and req.role.strip().upper() != "STAFF":
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -410,7 +438,8 @@ async def update_team_member(
         target_user.phone_encrypted = encrypt_phone(phone_clean)
         target_user.phone_hash = hash_phone_blind(phone_clean)
 
-    # 6. Update Role
+    # 6. Update Role (capture prior login capability before mutating)
+    had_real_password = bool(target_user.password_hash and target_user.password_hash != "STAFF_NO_WEB_LOGIN")
     role_upper = target_user.role
     if req.role is not None and req.role.strip():
         role_upper = req.role.strip().upper()
@@ -436,8 +465,8 @@ async def update_team_member(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Password must be at least 6 characters.",
             )
-        target_user.password_hash = hash_password(req.password.strip())
-    elif role_upper == "MANAGER" and not target_user.can_login:
+        target_user.password_hash = await hash_password_async(req.password.strip())
+    elif role_upper == "MANAGER" and not had_real_password:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Password is required when promoting a member to Manager.",
@@ -452,6 +481,20 @@ async def update_team_member(
 
         if ctx.role == "MANAGER":
             target_outlet_ids = [int(ctx.outlet_id)]
+        else:
+            valid_outlets_res = await db.execute(
+                select(Outlet.id).where(
+                    Outlet.client_id == ctx.client_id,
+                    Outlet.id.in_(target_outlet_ids),
+                    Outlet.is_active == True,
+                )
+            )
+            valid_outlet_ids = set(int(oid) for oid in valid_outlets_res.scalars().all())
+            if len(valid_outlet_ids) != len(set(target_outlet_ids)):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="One or more assigned outlets are invalid or unauthorized.",
+                )
 
         # Delete existing outlet mappings
         del_stmt = delete(UserClientOutletMapping).where(UserClientOutletMapping.user_id == target_user.id)

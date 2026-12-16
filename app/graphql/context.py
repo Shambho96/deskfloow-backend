@@ -36,7 +36,14 @@ async def get_graphql_context(request: Request) -> GraphQLContext:
             token = token.split(" ", 1)[1].strip('"').strip("'").strip()
 
         payload = decode_jwt_token(token)
-        if payload and payload.get("role") != "STAFF":
+        if (
+            payload
+            and payload.get("type") == "access"
+            and payload.get("role") != "STAFF"
+            and "client_id" in payload
+            and "outlet_id" in payload
+            and "role" in payload
+        ):
             raw_sub = payload.get("sub")
             user_id = int(raw_sub) if str(raw_sub).isdigit() else raw_sub
 

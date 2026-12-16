@@ -15,7 +15,21 @@ from app.models.housekeeping import HousekeepingTask, MaintenanceTicket
 from app.models.audit_log import OperationalAuditLog
 from app.models.loyalty import LoyaltyTier
 from app.models.reporting import CustomDashboard, CustomReportCard
+from app.models.report_automation import ReportAutomation, ReportAutomationLog
 from app.models.hotel_config import HotelSpecialRequest, HotelGuestTag
+from app.models.budget import HotelBudget, CustomBudgetMetric
+from app.models.tax import OutletTaxSettings, OutletTaxRule
+from app.models.meal_plan import MealType, MealPlan, MealPlanRule
+from app.models.pos import (
+    PosFloor,
+    PosKotTicket,
+    PosMenuCategory,
+    PosMenuItem,
+    PosOrder,
+    PosOrderItem,
+    PosPayment,
+    PosTable,
+)
 
 __all__ = [
     "Client",
@@ -39,6 +53,23 @@ __all__ = [
     "LoyaltyTier",
     "CustomDashboard",
     "CustomReportCard",
+    "ReportAutomation",
+    "ReportAutomationLog",
     "HotelSpecialRequest",
     "HotelGuestTag",
+    "HotelBudget",
+    "CustomBudgetMetric",
+    "OutletTaxSettings",
+    "OutletTaxRule",
+    "MealType",
+    "MealPlan",
+    "MealPlanRule",
+    "PosFloor",
+    "PosKotTicket",
+    "PosMenuCategory",
+    "PosMenuItem",
+    "PosOrder",
+    "PosOrderItem",
+    "PosPayment",
+    "PosTable",
 ]

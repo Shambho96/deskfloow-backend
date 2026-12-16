@@ -2,8 +2,13 @@ name: DeskFloow Dev Deployment
 
 on:
   push:
-    tags: [ 'dev-*' ]
+    branches:
+      - dev
   workflow_dispatch:
+
+concurrency:
+  group: backend-dev-deploy
+  cancel-in-progress: false
 
 permissions:
   id-token: write

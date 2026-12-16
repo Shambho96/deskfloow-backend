@@ -76,24 +76,28 @@ async def get_loyalty_tiers(
 
     # If none found, auto-seed default tiers for this client
     if not tiers:
-        for item in DEFAULT_TIERS:
-            tier = LoyaltyTier(
-                client_id=client_id,
-                outlet_id=outlet_id,
-                tier_code=item["tier_code"],
-                name=item["name"],
-                min_spend=item["min_spend"],
-                min_stays=item["min_stays"],
-                discount_percent=item["discount_percent"],
-                badge_color=item["badge_color"],
-                perks=item["perks"],
-                display_order=item["display_order"],
-                is_active=True,
-            )
-            session.add(tier)
-        await session.commit()
+        try:
+            async with session.begin_nested():
+                for item in DEFAULT_TIERS:
+                    tier = LoyaltyTier(
+                        client_id=client_id,
+                        outlet_id=outlet_id,
+                        tier_code=item["tier_code"],
+                        name=item["name"],
+                        min_spend=item["min_spend"],
+                        min_stays=item["min_stays"],
+                        discount_percent=item["discount_percent"],
+                        badge_color=item["badge_color"],
+                        perks=item["perks"],
+                        display_order=item["display_order"],
+                        is_active=True,
+                    )
+                    session.add(tier)
+            await session.commit()
+        except Exception:
+            await session.rollback()
 
-        # Re-fetch after commit
+        # Re-fetch after commit or concurrent seed
         refreshed = await session.execute(stmt)
         tiers = list(refreshed.scalars().all())
 

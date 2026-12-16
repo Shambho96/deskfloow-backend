@@ -1,6 +1,7 @@
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy import (
     String,
+    Boolean,
     BigInteger,
     ForeignKey,
     UniqueConstraint,
@@ -10,6 +11,7 @@ from sqlalchemy import (
     Integer,
     CheckConstraint,
     Index,
+    Text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from typing import Optional, List, TYPE_CHECKING
@@ -78,6 +80,7 @@ class Reservation(Base):
     adults_count: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     children_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     special_requests: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
+    reservation_notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
     rate_per_night: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
     total_room_charges: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
@@ -86,7 +89,23 @@ class Reservation(Base):
     paid_amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0.00"), nullable=False)
 
     cancellation_reason: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    cancelled_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancelled_by_user_id: Mapped[Optional[int]] = mapped_column(BigInteger, ForeignKey("users.id"), nullable=True)
+    cancellation_fee: Mapped[Optional[Decimal]] = mapped_column(Numeric(12, 2), nullable=True)
+    refund_amount: Mapped[Optional[Decimal]] = mapped_column(Numeric(12, 2), nullable=True)
+    # NOT_APPLICABLE | PENDING_MANUAL_REFUND (refund is paid outside the PMS)
+    refund_status: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+    cancellation_policy_applied: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
     idempotency_key: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    registration_token: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, unique=True, index=True)
+    pos_order_token: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, unique=True, index=True)
+    registration_token_expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    registration_completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    meal_plan_id: Mapped[Optional[int]] = mapped_column(
+        BigInteger, ForeignKey("meal_plans.id", ondelete="SET NULL"), nullable=True
+    )
+    meal_charges_total: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0.00"), nullable=False)
+    is_shared_booking: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
 
     guest: Mapped["Guest"] = relationship("Guest", back_populates="reservations")
     room: Mapped[Optional["Room"]] = relationship("Room")
@@ -99,6 +118,10 @@ class Reservation(Base):
         UniqueConstraint("outlet_id", "reservation_code", name="uq_reservation_code_outlet"),
         UniqueConstraint("outlet_id", "idempotency_key", name="uq_reservation_idempotency"),
         CheckConstraint("check_out_date > check_in_date", name="chk_reservation_dates"),
+        CheckConstraint("adults_count >= 1 AND children_count >= 0", name="chk_reservation_guest_counts"),
+        CheckConstraint(
+            "status IN ('RESERVED','CHECKED_IN','CHECKED_OUT','CANCELLED','NO_SHOW')", name="chk_reservation_status"
+        ),
         Index("ix_res_outlet_dates", "outlet_id", "check_in_date", "check_out_date"),
         Index("ix_res_room_status", "room_id", "status"),
         Index("ix_res_status", "outlet_id", "status"),

@@ -5,8 +5,9 @@ verify_python_version(abort_on_fail=True)
 
 import time
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from app.core.pos_ws import pos_ws_manager
 import asyncio
 from sqlalchemy import text
 from app.config import settings
@@ -35,17 +36,19 @@ async def _db_keepalive_worker(interval_seconds: int = 240):
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan context manager (startup & shutdown tasks)."""
+    if settings.ENVIRONMENT == "production":
+        if (
+            settings.JWT_SECRET == "DeskFloow_super_secret_jwt_key_2026_change_in_production"
+            or len(settings.JWT_SECRET) < 32
+        ):
+            raise RuntimeError("Insecure JWT_SECRET configured for production environment.")
+        if settings.PII_SECRET_KEY == "c3VwZXJfc2VjcmV0X3BpaV9rZXlfMzJfYnl0ZXNfbG9uZw==":
+            raise RuntimeError("Insecure default PII_SECRET_KEY configured for production environment.")
+
     print(f"[INFO] Starting {settings.APP_NAME} in {settings.ENVIRONMENT} mode...")
     await check_database_connection(abort_on_fail=False)
 
-    # Auto-migrate newly introduced schema columns
-    try:
-        async with engine.begin() as conn:
-            await conn.execute(text("ALTER TABLE reservations ADD COLUMN IF NOT EXISTS purpose_of_visit VARCHAR(50);"))
-            await conn.execute(text("ALTER TABLE guests ADD COLUMN IF NOT EXISTS purpose_of_visit VARCHAR(50);"))
-            print("[INFO] Database schema verified: purpose_of_visit columns present.")
-    except Exception as e:
-        print(f"[WARN] Failed to verify purpose_of_visit columns on startup: {e}")
+    # Schema changes are managed exclusively by Alembic (BUG-21). Run: alembic upgrade head
 
     keepalive_task = None
     if settings.ENVIRONMENT == "development":
@@ -64,11 +67,13 @@ async def lifespan(app: FastAPI):
     print(f"[INFO] Shutting down {settings.APP_NAME}...")
 
 
+is_prod = settings.ENVIRONMENT == "production"
+
 app = FastAPI(
     title=settings.APP_NAME,
     version="1.0.0",
-    docs_url="/docs",
-    redoc_url="/redoc",
+    docs_url=None if is_prod else "/docs",
+    redoc_url=None if is_prod else "/redoc",
     swagger_ui_parameters={
         "withCredentials": True,
         "requestInterceptor": "(req) => { req.credentials = 'include'; return req; }",
@@ -81,8 +86,8 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-CSRF-Token"],
 )
 
 
@@ -107,13 +112,29 @@ from strawberry.fastapi import GraphQLRouter
 from app.graphql.schema import schema
 from app.graphql.context import get_graphql_context
 
-# Mount GraphQL Endpoint & GraphiQL IDE
-graphql_app = GraphQLRouter(schema, context_getter=get_graphql_context)
+# Mount GraphQL Endpoint & GraphiQL IDE (IDE disabled in production)
+graphql_app = GraphQLRouter(
+    schema,
+    context_getter=get_graphql_context,
+    graphql_ide=None if is_prod else "graphiql",
+)
 
 # Include Routers
 app.include_router(auth_router.router)
 app.include_router(reporting_router.router)
 app.include_router(graphql_app, prefix="/graphql", tags=["GraphQL IDE"])
+
+
+@app.websocket("/ws/pos/{outlet_id}")
+async def pos_realtime_ws(websocket: WebSocket, outlet_id: int):
+    await pos_ws_manager.connect(outlet_id, websocket)
+    try:
+        while True:
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        pos_ws_manager.disconnect(outlet_id, websocket)
+    except Exception:
+        pos_ws_manager.disconnect(outlet_id, websocket)
 
 
 @app.get("/", tags=["Health Check"])

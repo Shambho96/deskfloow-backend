@@ -1,10 +1,10 @@
 import strawberry
+from app.graphql.types.reporting_types import JSON
 from enum import Enum
 from typing import Optional, List
-from datetime import date, datetime
-from decimal import Decimal
+from datetime import date
 
-from app.graphql.types.room_types import BuildingPayloadType, RoomType
+from app.graphql.types.room_types import BuildingPayloadType
 
 
 @strawberry.enum
@@ -51,6 +51,8 @@ class GuestType:
     city: Optional[str] = None
     state: Optional[str] = None
     purpose_of_visit: Optional[str] = None
+    is_blacklisted: bool = False
+    blacklist_reason: Optional[str] = None
 
     @strawberry.field
     def full_name(self) -> str:
@@ -92,6 +94,8 @@ class GuestFolioType:
     grand_total: float
     paid_amount: float
     balance_due: float
+    refund_due: float = 0.0
+    discount_amount: float = 0.0
     line_items: List[FolioLineItemType]
     payments: List[FolioPaymentType]
 
@@ -114,6 +118,8 @@ class ReservationType:
     purpose_of_visit: Optional[str] = None
     adults_count: int
     children_count: int
+    special_requests: List[str] = strawberry.field(default_factory=list)
+    reservation_notes: Optional[str] = None
     rate_per_night: float
     total_room_charges: float
     tax_amount: float
@@ -121,6 +127,67 @@ class ReservationType:
     paid_amount: float
     balance_due: float
     guest: GuestType
+    is_overstay: bool = False
+    cancellation_reason: Optional[str] = None
+    cancelled_at: Optional[str] = None
+    cancellation_fee: Optional[float] = None
+    refund_amount: Optional[float] = None
+    refund_status: Optional[str] = None
+    cancellation_policy_applied: Optional[str] = None
+    registration_token: Optional[str] = None
+    registration_completed_at: Optional[str] = None
+    is_profile_complete: bool = False
+    meal_plan_id: Optional[int] = None
+    meal_charges_total: float = 0.0
+    is_shared_booking: bool = False
+
+
+@strawberry.type
+class AvailableRoomType:
+    room_id: int
+    room_number: str
+    category_id: Optional[int] = None
+    category_name: str
+    floor_id: int
+    room_status: str
+    effective_price: float
+    is_available: bool
+    is_ready: bool
+    reason: str
+    is_shared_room: bool = False
+    bed_capacity: int = 1
+    active_occupancy_count: int = 0
+
+
+@strawberry.type
+class RoomChangeQuoteType:
+    reservation_id: int
+    target_room_id: int
+    target_room_number: str
+    current_category_id: int
+    current_category_name: str
+    target_category_id: int
+    target_category_name: str
+    category_changed: bool
+    nights: int
+    current_rate: float
+    new_rate: float
+    current_total: float
+    new_total: float
+    difference: float
+    requires_confirmation: bool
+
+
+@strawberry.type
+class ReservationAuditEntryType:
+    id: int
+    action: str
+    notes: Optional[str] = None
+    old_state: Optional[JSON] = None
+    new_state: Optional[JSON] = None
+    performed_by_user_id: Optional[int] = None
+    performed_by_name: Optional[str] = None
+    created_at: str
 
 
 @strawberry.type
@@ -132,7 +199,11 @@ class OperationsBoardRoomType:
     category_name: str
     effective_price: float
     computed_status: str  # AVAILABLE, RESERVED, OCCUPIED, OOO
+    room_status: Optional[str] = None  # Physical room status: AVAILABLE, OCCUPIED, CLEANING, MAINTENANCE
     active_reservation: Optional[ReservationType] = None
+    is_shared_room: bool = False
+    bed_capacity: int = 1
+    active_occupancy_count: int = 0
 
 
 @strawberry.type
@@ -144,6 +215,7 @@ class OccupancySummaryType:
     ooo_rooms: int
     booked_count: int
     occupancy_percentage: float
+    cleaning_rooms: int = 0
 
 
 @strawberry.type
@@ -152,6 +224,7 @@ class OperationsBoardPayload:
     summary: OccupancySummaryType
     buildings: List[BuildingPayloadType]
     rooms: List[OperationsBoardRoomType]
+    filtered_total_count: Optional[int] = None
 
 
 @strawberry.type
@@ -192,6 +265,30 @@ class HousekeepingBoardPayload:
     tasks: List[HousekeepingTaskType]
 
 
+@strawberry.type
+class CategoryAvailabilityType:
+    category_id: int
+    category_name: str
+    base_price: float
+    total_rooms: int
+    booked_count: int
+    available_count: int
+
+
+@strawberry.type
+class ReservationsPagePayload:
+    items: List[ReservationType]
+    total_count: int
+    page: int
+    page_size: int
+    total_pages: int
+    all_count: int
+    unassigned_count: int
+    arriving_today_count: int
+    checked_in_count: int
+    overstay_count: int = 0
+
+
 # ==============================================================================
 # INPUTS
 # ==============================================================================
@@ -210,6 +307,7 @@ class CreateReservationInput:
     id_type: Optional[str] = None
     id_number: Optional[str] = None
     special_requests: Optional[List[str]] = None
+    reservation_notes: Optional[str] = None
     booking_source: Optional[BookingSourceEnum] = BookingSourceEnum.WALKIN
     adults_count: Optional[int] = 1
     children_count: Optional[int] = 0
@@ -223,6 +321,10 @@ class CreateReservationInput:
     date_of_birth: Optional[str] = None
     city: Optional[str] = None
     state: Optional[str] = None
+    instant_check_in: Optional[bool] = False
+    blacklist_override_reason: Optional[str] = None
+    meal_plan_id: Optional[int] = None
+    is_shared_booking: Optional[bool] = False
 
 
 @strawberry.input
@@ -232,3 +334,57 @@ class SettlePaymentInput:
     payment_method: PaymentMethodEnum
     transaction_ref: Optional[str] = None
     idempotency_key: Optional[str] = None
+
+
+@strawberry.input
+class AddFolioChargeInput:
+    folio_id: int
+    charge_category: str = "FOOD_BEVERAGE"
+    description: str
+    unit_price: float
+    quantity: int = 1
+    tax_rate: Optional[float] = 5.0
+    service_ref_id: Optional[str] = None
+
+
+@strawberry.input
+class UpdateReservationInput:
+    reservation_id: int
+    category_id: Optional[int] = None
+    room_id: Optional[int] = None
+    clear_room: Optional[bool] = False
+    check_in_date: Optional[str] = None  # YYYY-MM-DD
+    check_out_date: Optional[str] = None  # YYYY-MM-DD
+    guest_first_name: Optional[str] = None
+    guest_last_name: Optional[str] = None
+    guest_phone: Optional[str] = None
+    guest_email: Optional[str] = None
+    id_type: Optional[str] = None
+    id_number: Optional[str] = None
+    date_of_birth: Optional[str] = None
+    city: Optional[str] = None
+    state: Optional[str] = None
+    purpose_of_visit: Optional[str] = None
+    booking_source: Optional[BookingSourceEnum] = None
+    adults_count: Optional[int] = None
+    children_count: Optional[int] = None
+    eta: Optional[str] = None
+    rate_per_night: Optional[float] = None
+    special_requests: Optional[List[str]] = None
+    reservation_notes: Optional[str] = None
+    confirm_price_change: Optional[bool] = False
+    blacklist_override_reason: Optional[str] = None
+
+
+@strawberry.input
+class CancelReservationInput:
+    reservation_id: int
+    reason: str
+    retained_amount: Optional[float] = None
+
+
+@strawberry.input
+class MarkNoShowInput:
+    reservation_id: int
+    reason: Optional[str] = None
+    retained_amount: Optional[float] = None

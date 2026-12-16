@@ -136,7 +136,7 @@ async def list_buildings(db: AsyncSession, ctx: UserContext, is_active: bool = T
 async def get_building_by_id(db: AsyncSession, ctx: UserContext, building_id: int) -> Building:
     ensure_authorized(ctx)
     building = await db.get(Building, building_id)
-    if not building or building.outlet_id != int(ctx.outlet_id):
+    if not building or building.client_id != int(ctx.client_id) or building.outlet_id != int(ctx.outlet_id):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Building with ID {building_id} not found.",
@@ -166,6 +166,7 @@ async def update_building(
             )
         existing = await db.execute(
             select(Building).where(
+                Building.client_id == ctx.client_id,
                 Building.outlet_id == ctx.outlet_id,
                 Building.name.ilike(clean_name),
                 Building.id != building_id,
@@ -215,7 +216,11 @@ async def delete_building(db: AsyncSession, ctx: UserContext, building_id: int) 
         )
 
     total_b_res = await db.execute(
-        select(func.count(Building.id)).where(Building.outlet_id == ctx.outlet_id, Building.is_active == True)
+        select(func.count(Building.id)).where(
+            Building.client_id == ctx.client_id,
+            Building.outlet_id == ctx.outlet_id,
+            Building.is_active == True,
+        )
     )
     if (total_b_res.scalar() or 0) <= 1:
         raise HTTPException(
@@ -239,6 +244,7 @@ async def reorder_buildings(db: AsyncSession, ctx: UserContext, building_ids: Li
     buildings_res = await db.execute(
         select(Building).where(
             Building.id.in_(building_ids),
+            Building.client_id == ctx.client_id,
             Building.outlet_id == ctx.outlet_id,
             Building.is_active == True,
         )
@@ -253,6 +259,4 @@ async def reorder_buildings(db: AsyncSession, ctx: UserContext, building_ids: Li
             ordered_list.append(b)
 
     await db.commit()
-    for b in ordered_list:
-        await db.refresh(b)
     return ordered_list

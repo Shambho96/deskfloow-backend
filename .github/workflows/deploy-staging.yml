@@ -2,8 +2,13 @@ name: DeskFloow Staging Deployment
 
 on:
   push:
-    tags: [ 'stag-*', 'staging-*', 'st-*' ]
+    branches:
+      - staging
   workflow_dispatch:
+
+concurrency:
+  group: backend-staging-deploy
+  cancel-in-progress: false
 
 permissions:
   id-token: write

@@ -1,0 +1,352 @@
+from datetime import date, datetime, timezone
+from decimal import Decimal
+from typing import Dict, List, Optional
+
+import strawberry
+from sqlalchemy import delete, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.orm import selectinload
+from strawberry.types import Info
+
+from app.db.session import AsyncSessionLocal
+from app.graphql.helpers import get_auth_context
+from app.graphql.queries.settings_ops_queries import (
+    fetch_meal_plans_config,
+    fetch_public_guest_registration,
+)
+from app.graphql.types.settings_ops_types import (
+    MealPlansConfigGql,
+    OutletTaxRuleGql,
+    OutletTaxSettingsGql,
+    PublicGuestRegistrationGql,
+    PublicGuestRegistrationInput,
+    SaveBudgetsInput,
+    SyncMealPlansInput,
+    TaxConfigGql,
+    UpdateTaxConfigInput,
+)
+from app.models.budget import HotelBudget
+from app.models.meal_plan import MealPlan, MealPlanRule, MealType
+from app.models.reservation import Reservation
+from app.models.tax import OutletTaxRule
+from app.services.tax_service import get_or_init_outlet_tax_config, seed_default_tax_rules
+
+VALID_BUDGET_DIMENSIONS = {"OCCUPANCY", "REVENUE", "MARKET_SEGMENT", "COVERS"}
+
+
+def _norm_dim(dimension: str) -> str:
+    d = (dimension or "REVENUE").strip().upper()
+    if d not in VALID_BUDGET_DIMENSIONS:
+        raise ValueError(f"Invalid budget dimension: {dimension}")
+    return d
+
+
+def _parse_optional_date(raw: Optional[str]) -> Optional[date]:
+    if not raw or not raw.strip():
+        return None
+    return date.fromisoformat(raw.strip()[:10])
+
+
+@strawberry.type
+class SettingsOpsMutation:
+    @strawberry.mutation
+    async def sync_meal_plans(self, info: Info, input: SyncMealPlansInput) -> MealPlansConfigGql:
+        ctx = get_auth_context(info)
+        if not ctx.is_manager:
+            raise ValueError("Only managers or owners can configure meal plans.")
+        client_id = int(ctx.client_id)
+        outlet_id = int(ctx.outlet_id)
+
+        async with AsyncSessionLocal() as db:
+            existing_types = {
+                t.code: t
+                for t in (await db.execute(select(MealType).where(MealType.outlet_id == outlet_id))).scalars().all()
+            }
+            keep_type_codes = set()
+            type_map: Dict[str, MealType] = {}
+            for mt_in in input.meal_types:
+                code = mt_in.code.strip().upper().replace(" ", "_")
+                keep_type_codes.add(code)
+                obj = existing_types.get(code)
+                if obj:
+                    obj.name = mt_in.name.strip()
+                    obj.default_charge_category = mt_in.default_charge_category.strip().upper()
+                    obj.is_active = True
+                else:
+                    obj = MealType(
+                        client_id=client_id,
+                        outlet_id=outlet_id,
+                        code=code,
+                        name=mt_in.name.strip(),
+                        default_charge_category=mt_in.default_charge_category.strip().upper(),
+                        is_active=True,
+                    )
+                    db.add(obj)
+                type_map[code] = obj
+
+            for code, obj in existing_types.items():
+                if code not in keep_type_codes:
+                    obj.is_active = False
+
+            existing_plans = {
+                p.code: p
+                for p in (await db.execute(select(MealPlan).where(MealPlan.outlet_id == outlet_id))).scalars().all()
+            }
+            keep_plan_codes = set()
+            plan_map: Dict[str, MealPlan] = {}
+            for mp_in in input.meal_plans:
+                code = mp_in.code.strip().upper().replace(" ", "_")
+                keep_plan_codes.add(code)
+                obj = existing_plans.get(code)
+                if obj:
+                    obj.name = mp_in.name.strip()
+                    obj.description = (mp_in.description or "").strip() or None
+                    obj.is_active = True
+                else:
+                    obj = MealPlan(
+                        client_id=client_id,
+                        outlet_id=outlet_id,
+                        code=code,
+                        name=mp_in.name.strip(),
+                        description=(mp_in.description or "").strip() or None,
+                        is_active=True,
+                    )
+                    db.add(obj)
+                plan_map[code] = obj
+
+            for code, obj in existing_plans.items():
+                if code not in keep_plan_codes:
+                    obj.is_active = False
+
+            await db.flush()
+
+            await db.execute(delete(MealPlanRule).where(MealPlanRule.outlet_id == outlet_id))
+            for r_in in input.rules:
+                mp = plan_map.get(r_in.meal_plan_code.strip().upper().replace(" ", "_"))
+                mt = type_map.get(r_in.meal_type_code.strip().upper().replace(" ", "_"))
+                if not mp or not mt:
+                    continue
+                db.add(
+                    MealPlanRule(
+                        client_id=client_id,
+                        outlet_id=outlet_id,
+                        meal_plan_id=mp.id,
+                        meal_type_id=mt.id,
+                        valid_from=_parse_optional_date(r_in.valid_from),
+                        valid_to=_parse_optional_date(r_in.valid_to),
+                        charge_category=r_in.charge_category.strip().upper(),
+                        adult_rate=Decimal(str(round(r_in.adult_rate, 2))),
+                        youth_rate=Decimal(str(round(r_in.youth_rate, 2))),
+                        child_rate=Decimal(str(round(r_in.child_rate, 2))),
+                        post_next_day=r_in.post_next_day,
+                        per_room=r_in.per_room,
+                        is_percentage=r_in.is_percentage,
+                        post_once=r_in.post_once,
+                        currency=r_in.currency.strip().upper() or "INR",
+                        is_active=True,
+                    )
+                )
+
+            await db.commit()
+
+        return await fetch_meal_plans_config(outlet_id)
+
+    @strawberry.mutation
+    async def update_outlet_tax_config(self, info: Info, input: UpdateTaxConfigInput) -> TaxConfigGql:
+        ctx = get_auth_context(info)
+        if not ctx.is_manager:
+            raise ValueError("Only managers or owners can update GST & tax rules.")
+        client_id = int(ctx.client_id)
+        outlet_id = int(ctx.outlet_id)
+
+        async with AsyncSessionLocal() as db:
+            settings, _ = await get_or_init_outlet_tax_config(db, client_id, outlet_id)
+            settings.gstin = (input.gstin or "").strip().upper() or None
+            settings.legal_name = (input.legal_name or "").strip() or None
+            settings.state_name = (input.state_name or "").strip() or None
+            settings.is_specified_premises = input.is_specified_premises
+            settings.show_cgst_sgst_split = input.show_cgst_sgst_split
+            settings.is_tax_inclusive = input.is_tax_inclusive
+
+            await db.execute(delete(OutletTaxRule).where(OutletTaxRule.outlet_id == outlet_id))
+            new_rules: List[OutletTaxRule] = []
+            for item in input.rules:
+                rule = OutletTaxRule(
+                    client_id=client_id,
+                    outlet_id=outlet_id,
+                    charge_category=item.charge_category.strip().upper(),
+                    min_amount=Decimal(str(item.min_amount)) if item.min_amount is not None else None,
+                    max_amount=Decimal(str(item.max_amount)) if item.max_amount is not None else None,
+                    gst_rate=Decimal(str(round(item.gst_rate, 2))),
+                    sac_code=(item.sac_code or "").strip() or None,
+                    description=(item.description or "").strip() or None,
+                    is_active=item.is_active,
+                )
+                db.add(rule)
+                new_rules.append(rule)
+
+            await db.commit()
+            for r in new_rules:
+                await db.refresh(r)
+            await db.refresh(settings)
+
+            return TaxConfigGql(
+                settings=OutletTaxSettingsGql(
+                    gstin=settings.gstin,
+                    legal_name=settings.legal_name,
+                    state_name=settings.state_name,
+                    is_specified_premises=settings.is_specified_premises,
+                    show_cgst_sgst_split=settings.show_cgst_sgst_split,
+                    is_tax_inclusive=settings.is_tax_inclusive,
+                ),
+                rules=[
+                    OutletTaxRuleGql(
+                        id=int(r.id),
+                        charge_category=r.charge_category,
+                        min_amount=float(r.min_amount) if r.min_amount is not None else None,
+                        max_amount=float(r.max_amount) if r.max_amount is not None else None,
+                        gst_rate=float(r.gst_rate),
+                        sac_code=r.sac_code,
+                        description=r.description,
+                        is_active=r.is_active,
+                    )
+                    for r in new_rules
+                ],
+            )
+
+    @strawberry.mutation
+    async def reset_outlet_tax_defaults(self, info: Info) -> TaxConfigGql:
+        ctx = get_auth_context(info)
+        if not ctx.is_manager:
+            raise ValueError("Only managers or owners can reset GST & tax rules.")
+        client_id = int(ctx.client_id)
+        outlet_id = int(ctx.outlet_id)
+
+        async with AsyncSessionLocal() as db:
+            settings, _ = await get_or_init_outlet_tax_config(db, client_id, outlet_id)
+            rules = await seed_default_tax_rules(db, client_id, outlet_id, settings.is_specified_premises)
+            await db.commit()
+            for r in rules:
+                await db.refresh(r)
+            return TaxConfigGql(
+                settings=OutletTaxSettingsGql(
+                    gstin=settings.gstin,
+                    legal_name=settings.legal_name,
+                    state_name=settings.state_name,
+                    is_specified_premises=settings.is_specified_premises,
+                    show_cgst_sgst_split=settings.show_cgst_sgst_split,
+                    is_tax_inclusive=settings.is_tax_inclusive,
+                ),
+                rules=[
+                    OutletTaxRuleGql(
+                        id=int(r.id),
+                        charge_category=r.charge_category,
+                        min_amount=float(r.min_amount) if r.min_amount is not None else None,
+                        max_amount=float(r.max_amount) if r.max_amount is not None else None,
+                        gst_rate=float(r.gst_rate),
+                        sac_code=r.sac_code,
+                        description=r.description,
+                        is_active=r.is_active,
+                    )
+                    for r in rules
+                ],
+            )
+
+    @strawberry.mutation
+    async def save_budgets(self, info: Info, input: SaveBudgetsInput) -> bool:
+        ctx = get_auth_context(info)
+        if not ctx.is_manager:
+            raise ValueError("Only managers or owners can save budgets.")
+        dim = _norm_dim(input.dimension)
+        outlet_id = int(ctx.outlet_id)
+        client_id = int(ctx.client_id)
+        user_id = int(ctx.user_id) if ctx.user_id else None
+        now = datetime.now(timezone.utc)
+
+        async with AsyncSessionLocal() as db:
+            for cell in input.cells:
+                stmt = pg_insert(HotelBudget).values(
+                    client_id=client_id,
+                    outlet_id=outlet_id,
+                    fiscal_year=cell.fiscal_year,
+                    dimension=dim,
+                    item_key=input.item_key,
+                    month=cell.month,
+                    budget_amount=Decimal(str(round(cell.amount, 2))),
+                    updated_by_user_id=user_id,
+                    updated_at=now,
+                )
+                stmt = stmt.on_conflict_do_update(
+                    constraint="uq_hotel_budget_cell",
+                    set_={
+                        "budget_amount": stmt.excluded.budget_amount,
+                        "updated_by_user_id": stmt.excluded.updated_by_user_id,
+                        "updated_at": stmt.excluded.updated_at,
+                    },
+                )
+                await db.execute(stmt)
+            await db.commit()
+        return True
+
+    @strawberry.mutation
+    async def submit_public_guest_registration(
+        self, token: str, input: PublicGuestRegistrationInput
+    ) -> PublicGuestRegistrationGql:
+        cleaned = (token or "").strip()
+        if not cleaned:
+            raise ValueError("Invalid registration link.")
+
+        async with AsyncSessionLocal() as db:
+            res = (
+                await db.execute(
+                    select(Reservation)
+                    .options(selectinload(Reservation.guest))
+                    .where(Reservation.registration_token == cleaned)
+                )
+            ).scalar_one_or_none()
+            if not res:
+                raise ValueError("Registration link not found.")
+            if res.status in ("CANCELLED", "NO_SHOW"):
+                raise ValueError("This reservation is no longer active.")
+            if res.registration_token_expires_at and res.registration_token_expires_at < datetime.now(timezone.utc):
+                raise ValueError("This registration link has expired.")
+
+            guest = res.guest
+            if input.first_name and input.first_name.strip():
+                guest.first_name = input.first_name.strip()
+            if input.last_name and input.last_name.strip():
+                guest.last_name = input.last_name.strip()
+            if input.email is not None:
+                guest.email = input.email.strip() or None
+            if input.date_of_birth:
+                try:
+                    guest.date_of_birth = date.fromisoformat(input.date_of_birth.strip()[:10])
+                except ValueError as exc:
+                    raise ValueError("Invalid date of birth format (expected YYYY-MM-DD).") from exc
+            if input.gender is not None:
+                guest.gender = input.gender.strip().upper() or None
+            if input.address_line1 is not None:
+                guest.address_line1 = input.address_line1.strip() or None
+            if input.city is not None:
+                guest.city = input.city.strip() or None
+            if input.state is not None:
+                guest.state = input.state.strip() or None
+            if input.postal_code is not None:
+                guest.postal_code = input.postal_code.strip() or None
+            if input.nationality and input.nationality.strip():
+                guest.nationality = input.nationality.strip()
+            if input.purpose_of_visit is not None:
+                pv = input.purpose_of_visit.strip().upper() or None
+                guest.purpose_of_visit = pv
+                res.purpose_of_visit = pv
+            if input.id_type is not None:
+                guest.id_type = input.id_type.strip().upper() or None
+            if input.id_number is not None:
+                guest.id_number = input.id_number.strip() or None
+            if input.special_preferences is not None:
+                guest.special_preferences = input.special_preferences.strip() or None
+
+            res.registration_completed_at = datetime.now(timezone.utc)
+            await db.commit()
+
+        return await fetch_public_guest_registration(token)

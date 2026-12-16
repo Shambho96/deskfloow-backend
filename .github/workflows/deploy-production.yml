@@ -2,8 +2,13 @@ name: DeskFloow Production Deployment
 
 on:
   push:
-    tags: [ 'v*', 'prod-*' ]
+    branches:
+      - main
   workflow_dispatch:
+
+concurrency:
+  group: backend-prod-deploy
+  cancel-in-progress: false
 
 permissions:
   id-token: write

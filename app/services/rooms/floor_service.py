@@ -67,28 +67,29 @@ async def update_floor(
     ensure_authorized(ctx)
 
     floor = await db.get(Floor, floor_id)
-    if not floor or floor.outlet_id != int(ctx.outlet_id):
+    if not floor or floor.client_id != int(ctx.client_id) or floor.outlet_id != int(ctx.outlet_id):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Floor with ID {floor_id} not found in this hotel property.",
         )
 
-    target_building_id = building_id if building_id is not None else floor.building_id
-    if building_id is not None and building_id != floor.building_id:
+    old_building_id = floor.building_id
+    target_building_id = building_id if building_id is not None else old_building_id
+    if building_id is not None and building_id != old_building_id:
         b = await db.get(Building, building_id)
-        if not b or b.outlet_id != int(ctx.outlet_id) or not b.is_active:
+        if not b or b.client_id != int(ctx.client_id) or b.outlet_id != int(ctx.outlet_id) or not b.is_active:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Target building ID {building_id} not found.",
             )
-        floor.building_id = building_id
 
     target_number = floor_number if floor_number is not None else floor.floor_number
     if (floor_number is not None and floor_number != floor.floor_number) or (
-        building_id is not None and building_id != floor.building_id
+        building_id is not None and building_id != old_building_id
     ):
         existing = await db.execute(
             select(Floor).where(
+                Floor.client_id == ctx.client_id,
                 Floor.building_id == target_building_id,
                 Floor.floor_number == target_number,
                 Floor.id != floor_id,
@@ -101,6 +102,9 @@ async def update_floor(
                 detail=f"Floor number {target_number} is already in use in this building.",
             )
         floor.floor_number = target_number
+
+    if building_id is not None:
+        floor.building_id = building_id
 
     if name is not None:
         floor.name = name.strip()
@@ -153,6 +157,7 @@ async def reorder_floors(
     res = await db.execute(
         select(Floor).where(
             Floor.id.in_(floor_ids_bottom_to_top),
+            Floor.client_id == ctx.client_id,
             Floor.building_id == building_id,
             Floor.outlet_id == ctx.outlet_id,
             Floor.is_active == True,
@@ -177,8 +182,6 @@ async def reorder_floors(
         ordered_floors.append(f)
 
     await db.commit()
-    for f in ordered_floors:
-        await db.refresh(f)
     return ordered_floors
 
 
@@ -198,7 +201,7 @@ async def list_floors(
         )
         .outerjoin(Room, Floor.id == Room.floor_id)
         .outerjoin(Building, Floor.building_id == Building.id)
-        .where(Floor.outlet_id == ctx.outlet_id, Floor.is_active == is_active)
+        .where(Floor.client_id == ctx.client_id, Floor.outlet_id == ctx.outlet_id, Floor.is_active == is_active)
     )
 
     if building_id is not None:
@@ -213,7 +216,7 @@ async def list_floors(
 async def get_floor_by_id(db: AsyncSession, ctx: UserContext, floor_id: int) -> Floor:
     ensure_authorized(ctx)
     floor = await db.get(Floor, floor_id)
-    if not floor or floor.outlet_id != int(ctx.outlet_id):
+    if not floor or floor.client_id != int(ctx.client_id) or floor.outlet_id != int(ctx.outlet_id):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Floor with ID {floor_id} not found.",

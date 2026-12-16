@@ -15,6 +15,7 @@ from app.graphql.types.analytics_types import (
     HousekeepingRoomItemType,
     CategoryPerformanceType,
     VIPArrivalGuestType,
+    GuestRetentionSummaryType,
 )
 
 
@@ -49,13 +50,14 @@ class AnalyticsQuery:
         else:
             parsed_date = datetime.utcnow().date()
 
+        safe_trend_days = max(1, min(90, int(trend_days or 7)))
         async with AsyncSessionLocal() as session:
             raw = await get_dashboard_analytics(
                 session=session,
                 client_id=int(ctx.client_id),
                 outlet_id=resolved_outlet_id,
                 target_date=parsed_date,
-                trend_days=trend_days,
+                trend_days=safe_trend_days,
             )
 
         kpis = KPISummaryType(**raw["kpis"])
@@ -73,6 +75,7 @@ class AnalyticsQuery:
 
         cat_perf = [CategoryPerformanceType(**c) for c in raw["category_performance"]]
         vip_arrivals = [VIPArrivalGuestType(**v) for v in raw["vip_arrivals"]]
+        guest_retention = GuestRetentionSummaryType(**raw["guest_retention"])
 
         return DashboardAnalyticsPayload(
             target_date=raw["target_date"],
@@ -85,4 +88,5 @@ class AnalyticsQuery:
             housekeeping=housekeeping,
             category_performance=cat_perf,
             vip_arrivals=vip_arrivals,
+            guest_retention=guest_retention,
         )

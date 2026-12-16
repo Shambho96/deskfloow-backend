@@ -4,7 +4,7 @@ from fastapi import HTTPException, status, Response
 from typing import Optional, Dict, Any, Union, List
 from app.models import User, UserClientOutletMapping, Outlet
 from app.core.security import (
-    verify_password,
+    verify_password_async,
     create_jwt_token,
     create_refresh_token,
     decode_jwt_token,
@@ -21,11 +21,12 @@ async def get_user_by_email(db: AsyncSession, email: str) -> Optional[User]:
 
 
 async def get_user_outlets(db: AsyncSession, user_id: Union[int, str]) -> List[Union[int, str]]:
-    """Fetches list of active outlet IDs mapped to a user."""
+    """Fetches list of active outlet IDs mapped to a user, newest/latest hotel first."""
     query = (
         select(UserClientOutletMapping.outlet_id)
         .join(Outlet, UserClientOutletMapping.outlet_id == Outlet.id)
         .where(UserClientOutletMapping.user_id == user_id, Outlet.is_active == True)
+        .order_by(Outlet.created_at.desc(), Outlet.id.desc())
     )
     result = await db.execute(query)
     return list(result.scalars().all())
@@ -46,6 +47,22 @@ async def get_primary_outlet_id(db: AsyncSession, user_id: Union[int, str]) -> O
     return result.scalars().first()
 
 
+async def _verify_outlet_belongs_to_client(db: AsyncSession, client_id: int, outlet_id: Union[int, str]) -> bool:
+    """Ensures an outlet exists, is active, and strictly belongs to the given client_id."""
+    try:
+        oid = int(outlet_id)
+    except (TypeError, ValueError):
+        return False
+    res = await db.execute(
+        select(Outlet.id).where(
+            Outlet.id == oid,
+            Outlet.client_id == client_id,
+            Outlet.is_active == True,
+        )
+    )
+    return res.scalars().first() is not None
+
+
 async def authenticate_user(
     db: AsyncSession,
     email: str,
@@ -56,7 +73,7 @@ async def authenticate_user(
     Authenticates user, enforces Staff Login Guard, and builds JWT payload.
     """
     user = await get_user_by_email(db, email)
-    if not user or not verify_password(password, user.password_hash):
+    if not user or not await verify_password_async(password, user.password_hash):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password")
 
     # STRICT ACCOUNT DEACTIVATION GUARD: Block deactivated users from logging in
@@ -80,12 +97,14 @@ async def authenticate_user(
             detail="User has no assigned hotel outlets",
         )
 
-    active_outlet = target_outlet_id or await get_primary_outlet_id(db, user.id) or allowed_outlets[0]
-    if active_outlet not in allowed_outlets and user.role != "OWNER":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Access denied to target outlet '{active_outlet}'",
-        )
+    # Default to the latest active hotel outlet (allowed_outlets is ordered newest-first)
+    active_outlet = target_outlet_id or allowed_outlets[0]
+    if active_outlet not in allowed_outlets:
+        if user.role != "OWNER" or not await _verify_outlet_belongs_to_client(db, user.client_id, active_outlet):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Access denied to target outlet '{active_outlet}'",
+            )
 
     jwt_payload = {
         "sub": str(user.id),
@@ -162,9 +181,11 @@ async def refresh_user_session(
             detail="User has no assigned hotel outlets.",
         )
 
-    active_outlet = target_outlet_id or await get_primary_outlet_id(db, user.id) or allowed_outlets[0]
-    if active_outlet not in allowed_outlets and user.role != "OWNER":
-        active_outlet = allowed_outlets[0]
+    # Default to the latest active hotel outlet (allowed_outlets is ordered newest-first)
+    active_outlet = target_outlet_id or allowed_outlets[0]
+    if active_outlet not in allowed_outlets:
+        if user.role != "OWNER" or not await _verify_outlet_belongs_to_client(db, user.client_id, active_outlet):
+            active_outlet = allowed_outlets[0]
 
     new_jwt_payload = {
         "sub": str(user.id),

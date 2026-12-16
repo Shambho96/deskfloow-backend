@@ -16,6 +16,28 @@ from app.models.user import User
 MAX_CHARTS_PER_DASHBOARD = 10
 
 
+def _is_user_in_shared_members(dash: CustomDashboard, user_id: int) -> bool:
+    for m in dash.shared_members or []:
+        if isinstance(m, dict) and str(m.get("user_id")) == str(user_id):
+            return True
+    return False
+
+
+def _can_view_dashboard(
+    dash: CustomDashboard,
+    user_id: int,
+    outlet_id: Optional[int],
+    is_owner: bool,
+) -> bool:
+    if is_owner or dash.created_by_user_id == user_id:
+        return True
+    if dash.visibility == "OUTLET_SHARED":
+        return dash.outlet_id is None or outlet_id is None or dash.outlet_id == outlet_id
+    if dash.visibility == "SPECIFIC_MEMBERS":
+        return _is_user_in_shared_members(dash, user_id)
+    return False
+
+
 async def list_dashboards_for_user(
     session: AsyncSession,
     client_id: int,
@@ -41,7 +63,6 @@ async def list_dashboards_for_user(
         .order_by(CustomDashboard.display_order, CustomDashboard.id)
     )
 
-    # 1. Outlet-level isolation: Only return dashboards belonging to this outlet (or global unassigned)
     if outlet_id is not None:
         stmt = stmt.where(
             or_(
@@ -50,16 +71,9 @@ async def list_dashboards_for_user(
             )
         )
 
-    # 2. User-level isolation: Creator can see their private boards, or outlet-shared boards
-    if not is_owner:
-        access_conditions = [
-            CustomDashboard.created_by_user_id == user_id,
-            CustomDashboard.visibility == "OUTLET_SHARED",
-        ]
-        stmt = stmt.where(or_(*access_conditions))
-
     result = await session.execute(stmt)
-    dashboards = result.scalars().all()
+    all_dashboards = result.scalars().all()
+    dashboards = [d for d in all_dashboards if _can_view_dashboard(d, user_id, outlet_id, is_owner)]
 
     # If user has 0 dashboards, automatically seed an initial default dashboard for them!
     if len(dashboards) == 0:
@@ -89,6 +103,8 @@ async def get_dashboard_by_id(
     client_id: int,
     user_id: int,
     is_owner: bool = False,
+    outlet_id: Optional[int] = None,
+    lock_for_update: bool = False,
 ) -> CustomDashboard:
     """Fetches a specific dashboard by ID with access verification."""
     stmt = (
@@ -100,13 +116,15 @@ async def get_dashboard_by_id(
         )
         .where(CustomDashboard.id == dashboard_id, CustomDashboard.client_id == client_id)
     )
+    if lock_for_update:
+        stmt = stmt.with_for_update()
     result = await session.execute(stmt)
     dash = result.scalar_one_or_none()
     if not dash:
         raise ValueError(f"Dashboard #{dashboard_id} not found.")
 
-    if not is_owner and dash.created_by_user_id != user_id and dash.visibility == "PRIVATE":
-        raise PermissionError("Access denied: This dashboard is private to its creator.")
+    if not _can_view_dashboard(dash, user_id, outlet_id, is_owner):
+        raise PermissionError("Access denied: You do not have permission to view this dashboard.")
 
     return dash
 
@@ -166,7 +184,14 @@ async def update_custom_dashboard(
     is_owner: bool = False,
 ) -> CustomDashboard:
     """Updates dashboard properties."""
-    dash = await get_dashboard_by_id(session, dashboard_id, client_id, user_id, is_owner)
+    dash = await get_dashboard_by_id(session, dashboard_id, client_id, user_id, is_owner, lock_for_update=True)
+    if not is_owner and dash.created_by_user_id != user_id:
+        has_editor = any(
+            isinstance(m, dict) and str(m.get("user_id")) == str(user_id) and m.get("role") == "EDITOR"
+            for m in (dash.shared_members or [])
+        )
+        if not has_editor:
+            raise PermissionError("Only the dashboard creator, owner, or an editor can add cards.")
 
     if not is_owner and dash.created_by_user_id != user_id:
         raise PermissionError("Only the dashboard owner can modify dashboard settings.")
@@ -194,7 +219,14 @@ async def delete_custom_dashboard(
     is_owner: bool = False,
 ) -> bool:
     """Deletes a dashboard and all its cards."""
-    dash = await get_dashboard_by_id(session, dashboard_id, client_id, user_id, is_owner)
+    dash = await get_dashboard_by_id(session, dashboard_id, client_id, user_id, is_owner, lock_for_update=True)
+    if not is_owner and dash.created_by_user_id != user_id:
+        has_editor = any(
+            isinstance(m, dict) and str(m.get("user_id")) == str(user_id) and m.get("role") == "EDITOR"
+            for m in (dash.shared_members or [])
+        )
+        if not has_editor:
+            raise PermissionError("Only the dashboard creator, owner, or an editor can add cards.")
 
     if not is_owner and dash.created_by_user_id != user_id:
         raise PermissionError("Only the creator can delete this dashboard.")
@@ -210,14 +242,17 @@ async def reorder_dashboards(
     user_id: int,
     ordered_ids: List[int],
 ) -> bool:
-    """Updates tab display order."""
+    """Updates tab display order in a single batch query."""
+    if not ordered_ids:
+        return True
+    stmt = select(CustomDashboard).where(
+        CustomDashboard.id.in_(ordered_ids),
+        CustomDashboard.client_id == client_id,
+        CustomDashboard.created_by_user_id == user_id,
+    )
+    dash_map = {d.id: d for d in (await session.execute(stmt)).scalars().all()}
     for idx, d_id in enumerate(ordered_ids):
-        stmt = select(CustomDashboard).where(
-            CustomDashboard.id == d_id,
-            CustomDashboard.client_id == client_id,
-            CustomDashboard.created_by_user_id == user_id,
-        )
-        dash = (await session.execute(stmt)).scalar_one_or_none()
+        dash = dash_map.get(d_id)
         if dash:
             dash.display_order = idx
 
@@ -250,7 +285,14 @@ async def add_report_card(
     Creates and attaches a new chart card to a dashboard.
     Enforces maximum limit of 10 charts per dashboard.
     """
-    dash = await get_dashboard_by_id(session, dashboard_id, client_id, user_id, is_owner)
+    dash = await get_dashboard_by_id(session, dashboard_id, client_id, user_id, is_owner, lock_for_update=True)
+    if not is_owner and dash.created_by_user_id != user_id:
+        has_editor = any(
+            isinstance(m, dict) and str(m.get("user_id")) == str(user_id) and m.get("role") == "EDITOR"
+            for m in (dash.shared_members or [])
+        )
+        if not has_editor:
+            raise PermissionError("Only the dashboard creator, owner, or an editor can add cards.")
 
     # 1. Enforce max 10 charts limit
     current_count_res = await session.execute(
@@ -369,14 +411,17 @@ async def reorder_report_cards(
     client_id: int,
     ordered_ids: List[int],
 ) -> bool:
-    """Updates drag-and-drop sort order for cards inside a dashboard."""
+    """Updates drag-and-drop sort order for cards inside a dashboard in a single batch query."""
+    if not ordered_ids:
+        return True
+    stmt = select(CustomReportCard).where(
+        CustomReportCard.id.in_(ordered_ids),
+        CustomReportCard.dashboard_id == dashboard_id,
+        CustomReportCard.client_id == client_id,
+    )
+    card_map = {c.id: c for c in (await session.execute(stmt)).scalars().all()}
     for idx, c_id in enumerate(ordered_ids):
-        stmt = select(CustomReportCard).where(
-            CustomReportCard.id == c_id,
-            CustomReportCard.dashboard_id == dashboard_id,
-            CustomReportCard.client_id == client_id,
-        )
-        card = (await session.execute(stmt)).scalar_one_or_none()
+        card = card_map.get(c_id)
         if card:
             card.display_order = idx
 

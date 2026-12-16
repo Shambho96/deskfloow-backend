@@ -18,6 +18,8 @@ async def create_room(
     custom_name: Optional[str] = None,
     custom_price: Optional[float] = None,
     custom_amenities: Optional[List[str]] = None,
+    is_shared_room: bool = False,
+    bed_capacity: int = 1,
 ) -> Room:
     ensure_authorized(ctx)
 
@@ -65,6 +67,8 @@ async def create_room(
         custom_name=custom_name.strip() if custom_name else None,
         custom_price=c_price,
         custom_amenities=custom_amenities_str,
+        is_shared_room=bool(is_shared_room),
+        bed_capacity=max(2, int(bed_capacity)) if is_shared_room else 1,
         status="AVAILABLE",
         is_active=True,
     )
@@ -151,8 +155,6 @@ async def create_bulk_rooms(
         created_rooms.append(r)
 
     await db.commit()
-    for r in created_rooms:
-        await db.refresh(r)
 
     return {
         "status": "success",
@@ -176,11 +178,13 @@ async def update_room(
     custom_amenities: Optional[Union[List[str], None]] = "UNSET",
     status_val: Optional[str] = None,
     is_active: Optional[bool] = None,
+    is_shared_room: Optional[bool] = None,
+    bed_capacity: Optional[int] = None,
 ) -> Room:
     ensure_authorized(ctx)
 
     room = await db.get(Room, room_id)
-    if not room or room.outlet_id != int(ctx.outlet_id):
+    if not room or room.client_id != int(ctx.client_id) or room.outlet_id != int(ctx.outlet_id):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Room with ID {room_id} not found.",
@@ -188,7 +192,12 @@ async def update_room(
 
     if floor_id is not None:
         floor = await db.get(Floor, floor_id)
-        if not floor or floor.outlet_id != int(ctx.outlet_id) or not floor.is_active:
+        if (
+            not floor
+            or floor.client_id != int(ctx.client_id)
+            or floor.outlet_id != int(ctx.outlet_id)
+            or not floor.is_active
+        ):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Invalid floor ID {floor_id}.",
@@ -200,7 +209,12 @@ async def update_room(
             room.category_id = None
         else:
             cat = await db.get(RoomCategory, int(category_id))
-            if not cat or cat.outlet_id != int(ctx.outlet_id) or not cat.is_active:
+            if (
+                not cat
+                or cat.client_id != int(ctx.client_id)
+                or cat.outlet_id != int(ctx.outlet_id)
+                or not cat.is_active
+            ):
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=f"Invalid category ID {category_id}.",
@@ -211,6 +225,7 @@ async def update_room(
         clean_num = room_number.strip()
         existing = await db.execute(
             select(Room).where(
+                Room.client_id == ctx.client_id,
                 Room.outlet_id == ctx.outlet_id,
                 Room.room_number.ilike(clean_num),
                 Room.id != room_id,
@@ -228,6 +243,11 @@ async def update_room(
         room.custom_name = custom_name.strip() if custom_name else None
 
     if custom_price != "UNSET":
+        if custom_price is not None and custom_price < 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Room price cannot be negative.",
+            )
         room.custom_price = Decimal(str(custom_price)) if custom_price is not None else None
 
     if custom_amenities != "UNSET":
@@ -247,6 +267,17 @@ async def update_room(
     if is_active is not None:
         room.is_active = is_active
 
+    if is_shared_room is not None:
+        room.is_shared_room = bool(is_shared_room)
+        if not room.is_shared_room:
+            room.bed_capacity = 1
+        elif bed_capacity is not None:
+            room.bed_capacity = max(2, int(bed_capacity))
+        elif room.bed_capacity < 2:
+            room.bed_capacity = 3
+    elif bed_capacity is not None and room.is_shared_room:
+        room.bed_capacity = max(2, int(bed_capacity))
+
     await db.commit()
     await db.refresh(room)
     return room
@@ -263,7 +294,7 @@ async def update_room_status(db: AsyncSession, ctx: UserContext, room_id: int, n
         )
 
     room = await db.get(Room, room_id)
-    if not room or room.outlet_id != int(ctx.outlet_id):
+    if not room or room.client_id != int(ctx.client_id) or room.outlet_id != int(ctx.outlet_id):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Room with ID {room_id} not found.",
@@ -278,7 +309,7 @@ async def update_room_status(db: AsyncSession, ctx: UserContext, room_id: int, n
 async def get_room_by_id(db: AsyncSession, ctx: UserContext, room_id: int) -> Room:
     ensure_authorized(ctx)
     room = await db.get(Room, room_id)
-    if not room or room.outlet_id != int(ctx.outlet_id):
+    if not room or room.client_id != int(ctx.client_id) or room.outlet_id != int(ctx.outlet_id):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Room with ID {room_id} not found.",
@@ -290,7 +321,7 @@ async def delete_room(db: AsyncSession, ctx: UserContext, room_id: int) -> Dict[
     ensure_authorized(ctx)
 
     room = await db.get(Room, room_id)
-    if not room or room.outlet_id != int(ctx.outlet_id):
+    if not room or room.client_id != int(ctx.client_id) or room.outlet_id != int(ctx.outlet_id):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Room with ID {room_id} not found.",
