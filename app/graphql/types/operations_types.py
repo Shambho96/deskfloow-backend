@@ -139,6 +139,7 @@ class ReservationType:
     is_profile_complete: bool = False
     meal_plan_id: Optional[int] = None
     meal_charges_total: float = 0.0
+    is_shared_booking: bool = False
 
 
 @strawberry.type
@@ -153,6 +154,9 @@ class AvailableRoomType:
     is_available: bool
     is_ready: bool
     reason: str
+    is_shared_room: bool = False
+    bed_capacity: int = 1
+    active_occupancy_count: int = 0
 
 
 @strawberry.type
@@ -197,6 +201,9 @@ class OperationsBoardRoomType:
     computed_status: str  # AVAILABLE, RESERVED, OCCUPIED, OOO
     room_status: Optional[str] = None  # Physical room status: AVAILABLE, OCCUPIED, CLEANING, MAINTENANCE
     active_reservation: Optional[ReservationType] = None
+    is_shared_room: bool = False
+    bed_capacity: int = 1
+    active_occupancy_count: int = 0
 
 
 @strawberry.type
@@ -317,6 +324,7 @@ class CreateReservationInput:
     instant_check_in: Optional[bool] = False
     blacklist_override_reason: Optional[str] = None
     meal_plan_id: Optional[int] = None
+    is_shared_booking: Optional[bool] = False
 
 
 @strawberry.input

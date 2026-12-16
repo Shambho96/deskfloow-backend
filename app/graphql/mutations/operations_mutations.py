@@ -83,6 +83,7 @@ class OperationsMutation:
             "instant_check_in": bool(input.instant_check_in),
             "blacklist_override_reason": input.blacklist_override_reason,
             "meal_plan_id": input.meal_plan_id,
+            "is_shared_booking": bool(input.is_shared_booking),
         }
         async with AsyncSessionLocal() as session:
             res = await svc_create_reservation(

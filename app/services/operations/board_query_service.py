@@ -126,10 +126,12 @@ async def get_operations_board(
         reservations_res = await session.execute(res_query)
         active_reservations = list(reservations_res.scalars().all())
 
-    # Index reservations by room_id, prioritizing in-house occupants
+    # Index reservations by room_id, prioritizing in-house occupants, and track active occupancy count
     room_res_map: Dict[int, Reservation] = {}
+    room_occ_counts: Dict[int, int] = {}
     for res in active_reservations:
         if res.room_id:
+            room_occ_counts[res.room_id] = room_occ_counts.get(res.room_id, 0) + 1
             existing = room_res_map.get(res.room_id)
             if not existing or (res.status == "CHECKED_IN" and existing.status != "CHECKED_IN"):
                 room_res_map[res.room_id] = res
@@ -173,6 +175,7 @@ async def get_operations_board(
                 "active_reservation": active_res,
                 "effective_price": effective_price,
                 "category_name": category_name,
+                "active_occupancy_count": room_occ_counts.get(rm.id, 0),
                 "floor_id": rm.floor_id,
                 "building_id": rm.floor.building_id if rm.floor else None,
             }
@@ -910,9 +913,12 @@ async def get_available_rooms(
     check_out: date,
     category_id: Optional[int] = None,
     exclude_reservation_id: Optional[int] = None,
+    is_shared_booking: bool = False,
 ) -> List[Dict[str, Any]]:
     """Authoritative per-room availability for the FULL stay [check_in, check_out) (BUG-02 / BUG-03).
-    Read-only; the booking mutations re-validate under row locks."""
+    Supports private vs shared room capacity. Read-only; mutations re-validate under row locks."""
+    from app.services.operations.reservation_service import _peak_overlap_count
+
     rooms = (
         (
             await session.execute(
@@ -928,10 +934,16 @@ async def get_available_rooms(
     if category_id:
         rooms = [r for r in rooms if r.category_id == category_id]
     room_ids = [r.id for r in rooms]
-    conflicts: Dict[int, str] = {}
+    room_stays: Dict[int, List[tuple]] = {}
+    maintenance_blocked: set[int] = set()
     if room_ids:
         stmt = select(
-            Reservation.room_id, Reservation.reservation_code, Reservation.check_in_date, Reservation.check_out_date
+            Reservation.room_id,
+            Reservation.id,
+            Reservation.reservation_code,
+            Reservation.check_in_date,
+            Reservation.check_out_date,
+            Reservation.is_shared_booking,
         ).where(
             Reservation.outlet_id == outlet_id,
             Reservation.room_id.in_(room_ids),
@@ -941,8 +953,8 @@ async def get_available_rooms(
         )
         if exclude_reservation_id:
             stmt = stmt.where(Reservation.id != exclude_reservation_id)
-        for rid, code, ci, co in (await session.execute(stmt)).all():
-            conflicts.setdefault(rid, f"Booked {ci.isoformat()} → {co.isoformat()} ({code})")
+        for rid, res_id, code, ci, co, shared in (await session.execute(stmt)).all():
+            room_stays.setdefault(int(rid), []).append((int(res_id), ci, co, bool(shared), code))
         blocked = (
             (
                 await session.execute(
@@ -955,7 +967,7 @@ async def get_available_rooms(
             .all()
         )
         for rid in blocked:
-            conflicts.setdefault(rid, "Maintenance block during stay")
+            maintenance_blocked.add(int(rid))
 
     own_occupied_room_id: Optional[int] = None
     if exclude_reservation_id:
@@ -973,16 +985,40 @@ async def get_available_rooms(
     starts_now = check_in <= business_today()
     output: List[Dict[str, Any]] = []
     for r in rooms:
+        stays = room_stays.get(int(r.id), [])
+        peak = _peak_overlap_count([(s[0], s[1], s[2], s[3]) for s in stays], check_in, check_out) if stays else 0
+        cap = int(r.bed_capacity or 1) if r.is_shared_room else 1
         is_own_room = own_occupied_room_id is not None and int(r.id) == own_occupied_room_id and r.status == "OCCUPIED"
-        if r.status in ROOM_BLOCKED_STATUSES:
-            reason, available = "Under maintenance", False
-        elif r.id in conflicts:
-            reason, available = conflicts[r.id], False
+        has_private_stay = any(not s[3] for s in stays)
+
+        if r.status in ROOM_BLOCKED_STATUSES or int(r.id) in maintenance_blocked:
+            reason, available = (
+                ("Under maintenance" if r.status in ROOM_BLOCKED_STATUSES else "Maintenance block during stay"),
+                False,
+            )
         elif is_own_room:
             reason, available = "Current Room", True
-        else:
+        elif not stays:
             reason, available = "Available", True
-        is_ready = r.status == "AVAILABLE" or is_own_room
+        elif not is_shared_booking:
+            first = stays[0]
+            reason, available = f"Booked {first[1].isoformat()} → {first[2].isoformat()} ({first[4]})", False
+        elif not r.is_shared_room or cap <= 1:
+            first = stays[0]
+            reason, available = f"Private room booked ({first[4]})", False
+        elif has_private_stay:
+            reason, available = "Locked as Private for these dates", False
+        elif peak >= cap:
+            reason, available = f"Shared room full ({peak}/{cap})", False
+        else:
+            left = cap - peak
+            reason, available = f"{left}/{cap} beds left", True
+
+        is_ready = (
+            r.status == "AVAILABLE"
+            or is_own_room
+            or (is_shared_booking and bool(r.is_shared_room) and r.status == "OCCUPIED")
+        )
         if available and starts_now and not is_ready:
             reason, available = ("Needs cleaning" if r.status == "CLEANING" else f"Room is {r.status.lower()}"), False
         price = r.custom_price if r.custom_price is not None else (r.category.base_price if r.category else 0)
@@ -998,6 +1034,9 @@ async def get_available_rooms(
                 "is_available": available,
                 "is_ready": is_ready,
                 "reason": reason,
+                "is_shared_room": bool(r.is_shared_room),
+                "bed_capacity": cap,
+                "active_occupancy_count": peak,
             }
         )
     return output

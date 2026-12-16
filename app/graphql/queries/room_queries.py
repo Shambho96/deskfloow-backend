@@ -50,6 +50,8 @@ def map_room(r_dict) -> RoomType:
         custom_price=float(r.custom_price) if r.custom_price is not None else None,
         custom_amenities=r_dict.get("custom_amenities", []),
         is_active=r.is_active,
+        is_shared_room=bool(getattr(r, "is_shared_room", False)),
+        bed_capacity=int(getattr(r, "bed_capacity", 1) or 1),
     )
 
 

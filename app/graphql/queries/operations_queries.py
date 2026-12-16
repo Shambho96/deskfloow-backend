@@ -140,6 +140,7 @@ def map_reservation(res, room_number_override: object = _UNSET) -> ReservationTy
         ),
         meal_plan_id=int(res.meal_plan_id) if getattr(res, "meal_plan_id", None) else None,
         meal_charges_total=float(getattr(res, "meal_charges_total", 0) or 0),
+        is_shared_booking=bool(getattr(res, "is_shared_booking", False)),
     )
 
 
@@ -247,6 +248,9 @@ class OperationsQuery:
                     )
                     if r["active_reservation"]
                     else None,
+                    is_shared_room=bool(getattr(r["room"], "is_shared_room", False)),
+                    bed_capacity=int(getattr(r["room"], "bed_capacity", 1) or 1),
+                    active_occupancy_count=int(r.get("active_occupancy_count", 0)),
                 )
                 for r in raw["rooms_data"]
             ]
@@ -557,6 +561,7 @@ class OperationsQuery:
         check_out_date: str,
         category_id: Optional[int] = None,
         exclude_reservation_id: Optional[int] = None,
+        is_shared_booking: Optional[bool] = False,
     ) -> List[AvailableRoomType]:
         """Authoritative per-room availability for the complete stay (check-in inclusive, check-out exclusive)."""
         ctx = get_auth_context(info)
@@ -566,7 +571,14 @@ class OperationsQuery:
             raise ValueError("Check-out date must be after check-in date.")
         async with AsyncSessionLocal() as session:
             rows = await get_available_rooms(
-                session, ctx.client_id, ctx.outlet_id, c_in, c_out, category_id, exclude_reservation_id
+                session,
+                ctx.client_id,
+                ctx.outlet_id,
+                c_in,
+                c_out,
+                category_id,
+                exclude_reservation_id,
+                is_shared_booking=bool(is_shared_booking),
             )
             return [AvailableRoomType(**r) for r in rows]
 

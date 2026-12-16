@@ -1,6 +1,7 @@
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy import (
     String,
+    Boolean,
     BigInteger,
     ForeignKey,
     UniqueConstraint,
@@ -104,6 +105,7 @@ class Reservation(Base):
         BigInteger, ForeignKey("meal_plans.id", ondelete="SET NULL"), nullable=True
     )
     meal_charges_total: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0.00"), nullable=False)
+    is_shared_booking: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
 
     guest: Mapped["Guest"] = relationship("Guest", back_populates="reservations")
     room: Mapped[Optional["Room"]] = relationship("Room")

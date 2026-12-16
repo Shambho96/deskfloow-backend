@@ -3,8 +3,10 @@ from sqlalchemy import (
     String,
     Boolean,
     BigInteger,
+    Integer,
     ForeignKey,
     UniqueConstraint,
+    CheckConstraint,
     Numeric,
     Text,
     Index,
@@ -58,10 +60,15 @@ class Room(Base):
     custom_price: Mapped[Optional[Decimal]] = mapped_column(Numeric(10, 2), nullable=True)
     custom_amenities: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
+    # Shared Room / Multi-Guest Separate Booking Config
+    is_shared_room: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    bed_capacity: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
+
     floor: Mapped["Floor"] = relationship("Floor", back_populates="rooms")
     category: Mapped[Optional["RoomCategory"]] = relationship("RoomCategory", back_populates="rooms")
 
     __table_args__ = (
         UniqueConstraint("outlet_id", "room_number", name="uq_room_outlet_number"),
+        CheckConstraint("bed_capacity >= 1", name="chk_room_bed_capacity"),
         Index("ix_rooms_outlet_active_status", "outlet_id", "is_active", "status"),
     )

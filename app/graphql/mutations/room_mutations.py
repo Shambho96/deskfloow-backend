@@ -298,6 +298,8 @@ class RoomMutation:
                 custom_name=input.custom_name,
                 custom_price=input.custom_price,
                 custom_amenities=input.custom_amenities,
+                is_shared_room=bool(input.is_shared_room),
+                bed_capacity=int(input.bed_capacity or 1),
             )
             rooms_list = await list_rooms(db, ctx, floor_id=r.floor_id)
             for r_item in rooms_list:
@@ -318,6 +320,8 @@ class RoomMutation:
                 custom_price=float(r.custom_price) if r.custom_price is not None else None,
                 custom_amenities=input.custom_amenities or [],
                 is_active=r.is_active,
+                is_shared_room=bool(getattr(r, "is_shared_room", False)),
+                bed_capacity=int(getattr(r, "bed_capacity", 1) or 1),
             )
 
     @strawberry.field(description="Bulk generates rooms on a floor.")
@@ -367,6 +371,8 @@ class RoomMutation:
                 custom_amenities=c_amenities,
                 status_val=status_str,
                 is_active=input.is_active,
+                is_shared_room=input.is_shared_room,
+                bed_capacity=input.bed_capacity,
             )
 
             rooms_list = await list_rooms(db, ctx, floor_id=r.floor_id)

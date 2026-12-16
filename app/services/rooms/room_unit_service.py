@@ -18,6 +18,8 @@ async def create_room(
     custom_name: Optional[str] = None,
     custom_price: Optional[float] = None,
     custom_amenities: Optional[List[str]] = None,
+    is_shared_room: bool = False,
+    bed_capacity: int = 1,
 ) -> Room:
     ensure_authorized(ctx)
 
@@ -65,6 +67,8 @@ async def create_room(
         custom_name=custom_name.strip() if custom_name else None,
         custom_price=c_price,
         custom_amenities=custom_amenities_str,
+        is_shared_room=bool(is_shared_room),
+        bed_capacity=max(2, int(bed_capacity)) if is_shared_room else 1,
         status="AVAILABLE",
         is_active=True,
     )
@@ -174,6 +178,8 @@ async def update_room(
     custom_amenities: Optional[Union[List[str], None]] = "UNSET",
     status_val: Optional[str] = None,
     is_active: Optional[bool] = None,
+    is_shared_room: Optional[bool] = None,
+    bed_capacity: Optional[int] = None,
 ) -> Room:
     ensure_authorized(ctx)
 
@@ -260,6 +266,17 @@ async def update_room(
 
     if is_active is not None:
         room.is_active = is_active
+
+    if is_shared_room is not None:
+        room.is_shared_room = bool(is_shared_room)
+        if not room.is_shared_room:
+            room.bed_capacity = 1
+        elif bed_capacity is not None:
+            room.bed_capacity = max(2, int(bed_capacity))
+        elif room.bed_capacity < 2:
+            room.bed_capacity = 3
+    elif bed_capacity is not None and room.is_shared_room:
+        room.bed_capacity = max(2, int(bed_capacity))
 
     await db.commit()
     await db.refresh(room)
