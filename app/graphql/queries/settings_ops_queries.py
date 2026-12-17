@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 from strawberry.types import Info
 
+from app.core.rate_limit import public_token_rate_limiter
 from app.db.session import AsyncSessionLocal
 from app.graphql.helpers import get_auth_context
 from app.graphql.types.settings_ops_types import (
@@ -136,7 +137,7 @@ async def fetch_public_guest_registration(token: str) -> PublicGuestRegistration
         ).scalar_one_or_none()
         if not res:
             raise ValueError("Registration link not found.")
-        if res.status in ("CANCELLED", "NO_SHOW"):
+        if res.status in ("CANCELLED", "NO_SHOW", "CHECKED_OUT"):
             raise ValueError("This reservation is no longer active.")
         if res.registration_token_expires_at and res.registration_token_expires_at < datetime.now(timezone.utc):
             raise ValueError("This registration link has expired.")
@@ -291,7 +292,8 @@ class SettingsOpsQuery:
             )
 
     @strawberry.field
-    async def public_guest_registration(self, token: str) -> PublicGuestRegistrationGql:
+    async def public_guest_registration(self, info: Info, token: str) -> PublicGuestRegistrationGql:
+        public_token_rate_limiter(info.context.request)
         return await fetch_public_guest_registration(token)
 
     @strawberry.field
