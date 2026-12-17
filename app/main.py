@@ -9,7 +9,7 @@ from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from app.core.pos_ws import pos_ws_manager
 import asyncio
-from sqlalchemy import text
+from sqlalchemy import select, text
 from app.config import settings
 from app.routers import auth_router, reporting_router
 from app.core.db_check import check_database_connection
@@ -127,7 +127,81 @@ app.include_router(graphql_app, prefix="/graphql", tags=["GraphQL IDE"])
 
 @app.websocket("/ws/pos/{outlet_id}")
 async def pos_realtime_ws(websocket: WebSocket, outlet_id: int):
-    await pos_ws_manager.connect(outlet_id, websocket)
+    from app.core.security import decode_jwt_token
+    from app.db.session import AsyncSessionLocal
+    from app.models.outlet import Outlet
+    from app.models.reservation import Reservation
+    from app.models.user import User
+
+    is_guest = False
+    authorized = False
+
+    # 1. Authenticated staff/manager/owner cookie or Authorization header
+    candidates = []
+    if "authorization" in websocket.headers:
+        candidates.append(websocket.headers["authorization"])
+    if "access_token" in websocket.cookies:
+        candidates.append(websocket.cookies["access_token"])
+
+    for raw_token in candidates:
+        if not raw_token:
+            continue
+        token = str(raw_token).strip('"').strip("'").strip()
+        if token.lower().startswith("bearer "):
+            token = token.split(" ", 1)[1].strip('"').strip("'").strip()
+        payload = decode_jwt_token(token)
+        if (
+            payload
+            and payload.get("type") == "access"
+            and payload.get("role") != "STAFF"
+            and "client_id" in payload
+            and "outlet_id" in payload
+            and "role" in payload
+        ):
+            raw_sub = payload.get("sub")
+            user_id = int(raw_sub) if str(raw_sub).isdigit() else raw_sub
+            client_id = int(payload["client_id"])
+            token_outlet = int(payload["outlet_id"])
+            allowed = {int(x) for x in (payload.get("allowed_outlets") or []) if str(x).isdigit()} | {token_outlet}
+
+            async with AsyncSessionLocal() as db:
+                is_active = (await db.execute(select(User.is_active).where(User.id == user_id))).scalar_one_or_none()
+                if is_active is True:
+                    outlet_exists = (
+                        await db.execute(
+                            select(Outlet.id).where(
+                                Outlet.id == int(outlet_id),
+                                Outlet.client_id == client_id,
+                            )
+                        )
+                    ).scalar_one_or_none()
+                    if outlet_exists and (payload.get("role") == "OWNER" or int(outlet_id) in allowed):
+                        authorized = True
+                        break
+
+    # 2. Checked-in guest room-service QR token
+    if not authorized:
+        guest_token = (websocket.query_params.get("guest_token") or "").strip()
+        if guest_token:
+            async with AsyncSessionLocal() as db:
+                res_id = (
+                    await db.execute(
+                        select(Reservation.id).where(
+                            Reservation.pos_order_token == guest_token,
+                            Reservation.outlet_id == int(outlet_id),
+                            Reservation.status == "CHECKED_IN",
+                        )
+                    )
+                ).scalar_one_or_none()
+                if res_id:
+                    authorized = True
+                    is_guest = True
+
+    if not authorized:
+        await websocket.close(code=4401)
+        return
+
+    await pos_ws_manager.connect(outlet_id, websocket, is_guest=is_guest)
     try:
         while True:
             await websocket.receive_text()

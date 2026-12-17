@@ -135,6 +135,7 @@ class ReservationType:
     refund_status: Optional[str] = None
     cancellation_policy_applied: Optional[str] = None
     registration_token: Optional[str] = None
+    pos_order_token: Optional[str] = None
     registration_completed_at: Optional[str] = None
     is_profile_complete: bool = False
     meal_plan_id: Optional[int] = None

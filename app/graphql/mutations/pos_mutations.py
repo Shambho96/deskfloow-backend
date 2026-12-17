@@ -3,8 +3,9 @@ from typing import List, Optional
 import strawberry
 from strawberry.types import Info
 
+from app.core.rate_limit import public_token_rate_limiter
 from app.db.session import AsyncSessionLocal
-from app.graphql.helpers import get_auth_context
+from app.graphql.helpers import get_auth_context, require_admin_role
 from app.graphql.queries.pos_queries import (
     _to_cat_gql,
     _to_floor_gql,
@@ -62,12 +63,15 @@ class PosMutation:
         info: Info,
         filename: str,
         content_type: str,
+        content_length: Optional[int] = None,
     ) -> PresignedImageUploadGql:
         ctx = get_auth_context(info)
+        require_admin_role(ctx)
         res = create_pos_menu_image_upload_url(
             outlet_id=int(ctx.outlet_id),
             filename=filename,
             content_type=content_type,
+            content_length=content_length,
         )
         return PresignedImageUploadGql(
             upload_url=res["upload_url"],
@@ -82,6 +86,7 @@ class PosMutation:
         input: PosMenuCategoryInput,
     ) -> PosMenuCategoryGql:
         ctx = get_auth_context(info)
+        require_admin_role(ctx)
         async with AsyncSessionLocal() as db:
             cat = await upsert_pos_category(
                 db=db,
@@ -97,6 +102,7 @@ class PosMutation:
     @strawberry.mutation
     async def delete_pos_category(self, info: Info, category_id: int) -> bool:
         ctx = get_auth_context(info)
+        require_admin_role(ctx)
         async with AsyncSessionLocal() as db:
             return await delete_pos_category(db, int(ctx.outlet_id), int(category_id))
 
@@ -107,6 +113,7 @@ class PosMutation:
         input: PosMenuItemInput,
     ) -> PosMenuItemGql:
         ctx = get_auth_context(info)
+        require_admin_role(ctx)
         async with AsyncSessionLocal() as db:
             item = await upsert_pos_menu_item(
                 db=db,
@@ -134,6 +141,7 @@ class PosMutation:
         is_available: bool,
     ) -> PosMenuItemGql:
         ctx = get_auth_context(info)
+        require_admin_role(ctx)
         async with AsyncSessionLocal() as db:
             item = await toggle_pos_menu_item_availability(
                 db=db,
@@ -146,12 +154,14 @@ class PosMutation:
     @strawberry.mutation
     async def delete_pos_menu_item(self, info: Info, item_id: int) -> bool:
         ctx = get_auth_context(info)
+        require_admin_role(ctx)
         async with AsyncSessionLocal() as db:
             return await delete_pos_menu_item(db, int(ctx.outlet_id), int(item_id))
 
     @strawberry.mutation
     async def upsert_pos_floor(self, info: Info, input: PosFloorInput) -> PosFloorGql:
         ctx = get_auth_context(info)
+        require_admin_role(ctx)
         async with AsyncSessionLocal() as db:
             floor = await upsert_pos_floor(
                 db=db,
@@ -167,12 +177,14 @@ class PosMutation:
     @strawberry.mutation
     async def delete_pos_floor(self, info: Info, floor_id: int) -> bool:
         ctx = get_auth_context(info)
+        require_admin_role(ctx)
         async with AsyncSessionLocal() as db:
             return await delete_pos_floor(db, int(ctx.outlet_id), int(floor_id))
 
     @strawberry.mutation
     async def upsert_pos_table(self, info: Info, input: PosTableInput) -> PosTableGql:
         ctx = get_auth_context(info)
+        require_admin_role(ctx)
         async with AsyncSessionLocal() as db:
             tbl = await upsert_pos_table(
                 db=db,
@@ -207,6 +219,7 @@ class PosMutation:
     @strawberry.mutation
     async def delete_pos_table(self, info: Info, table_id: int) -> bool:
         ctx = get_auth_context(info)
+        require_admin_role(ctx)
         async with AsyncSessionLocal() as db:
             return await delete_pos_table(db, int(ctx.outlet_id), int(table_id))
 
@@ -258,10 +271,12 @@ class PosMutation:
     @strawberry.mutation
     async def place_guest_qr_order(
         self,
+        info: Info,
         token: str,
         items: List[PosOrderLineInput],
         notes: Optional[str] = None,
     ) -> PosOrderGql:
+        public_token_rate_limiter(info.context.request)
         async with AsyncSessionLocal() as db:
             order = await place_guest_qr_order(
                 db=db,
@@ -274,9 +289,11 @@ class PosMutation:
     @strawberry.mutation
     async def confirm_guest_qr_order_received(
         self,
+        info: Info,
         token: str,
         order_id: int,
     ) -> PosOrderGql:
+        public_token_rate_limiter(info.context.request)
         async with AsyncSessionLocal() as db:
             order = await confirm_guest_qr_order_received(db=db, token=token, order_id=int(order_id))
             return _to_order_gql(order)
@@ -295,6 +312,8 @@ class PosMutation:
             ).scalar_one_or_none()
             if not res:
                 raise ValueError("Reservation not found.")
-            tok = res.registration_token or await ensure_pos_order_token(db, res)
+            if res.status != "CHECKED_IN":
+                raise ValueError("Room service self-order link is only available for checked-in reservations.")
+            tok = await ensure_pos_order_token(db, res)
             await db.commit()
             return tok

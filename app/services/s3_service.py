@@ -1,12 +1,14 @@
 import re
 import uuid
-from typing import Dict
+from typing import Dict, Optional
 from urllib.parse import urlparse
 
 import boto3
 from botocore.config import Config as BotoConfig
 
 from app.config import settings
+
+MAX_POS_IMAGE_BYTES = 5 * 1024 * 1024  # 5 MB hard cap for menu images
 
 ALLOWED_IMAGE_CONTENT_TYPES: Dict[str, str] = {
     "image/jpeg": "jpg",
@@ -42,10 +44,15 @@ def create_pos_menu_image_upload_url(
     outlet_id: int,
     filename: str,
     content_type: str,
+    content_length: Optional[int] = None,
 ) -> Dict[str, str]:
     """Generates a short-lived S3 presigned PUT URL for a POS menu item image."""
     if not settings.AWS_S3_BUCKET:
         raise ValueError("AWS_S3_BUCKET is not configured on the server.")
+
+    if content_length is not None:
+        if content_length <= 0 or content_length > MAX_POS_IMAGE_BYTES:
+            raise ValueError(f"Image size must be between 1 byte and {MAX_POS_IMAGE_BYTES // (1024 * 1024)} MB.")
 
     norm_type = (content_type or "").split(";")[0].strip().lower()
     ext = ALLOWED_IMAGE_CONTENT_TYPES.get(norm_type)
@@ -55,14 +62,18 @@ def create_pos_menu_image_upload_url(
     safe_stem = re.sub(r"[^a-zA-Z0-9_-]+", "-", (filename or "dish").rsplit(".", 1)[0]).strip("-")[:40] or "dish"
     object_key = f"pos-menu/outlet-{outlet_id}/{safe_stem}-{uuid.uuid4().hex[:12]}.{ext}"
 
+    params = {
+        "Bucket": settings.AWS_S3_BUCKET,
+        "Key": object_key,
+        "ContentType": norm_type,
+    }
+    if content_length is not None:
+        params["ContentLength"] = int(content_length)
+
     client = _get_s3_client()
     upload_url = client.generate_presigned_url(
         ClientMethod="put_object",
-        Params={
-            "Bucket": settings.AWS_S3_BUCKET,
-            "Key": object_key,
-            "ContentType": norm_type,
-        },
+        Params=params,
         ExpiresIn=300,
     )
     return {

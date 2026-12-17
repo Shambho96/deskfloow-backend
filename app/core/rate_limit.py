@@ -52,3 +52,8 @@ export_rate_limiter = SlidingWindowRateLimiter(
     window_seconds=60,
     detail="Too many report export requests. Please wait a moment.",
 )
+public_token_rate_limiter = SlidingWindowRateLimiter(
+    max_requests=30,
+    window_seconds=60,
+    detail="Too many requests. Please wait a minute before trying again.",
+)
