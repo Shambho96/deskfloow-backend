@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 import secrets
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -29,12 +29,7 @@ async def _find_checked_in_reservation_by_token(db: AsyncSession, token: str) ->
         await db.execute(
             select(Reservation)
             .options(selectinload(Reservation.guest), selectinload(Reservation.room))
-            .where(
-                or_(
-                    Reservation.pos_order_token == clean,
-                    Reservation.registration_token == clean,
-                )
-            )
+            .where(Reservation.pos_order_token == clean)
         )
     ).scalar_one_or_none()
     if not res:

@@ -3,7 +3,7 @@ from decimal import Decimal
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
 
-from sqlalchemy import and_, case, desc, func, or_, select
+from sqlalchemy import and_, case, desc, exists, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -16,6 +16,42 @@ from app.models.room import Room
 from app.models.room_category import RoomCategory
 from app.services.loyalty_service import get_loyalty_tiers, resolve_guest_tier
 from app.services.operations.common import validate_guest_phone
+
+
+def _guest_outlet_filter(outlet_id: int):
+    """Scopes guests to those registered at or having a reservation at this outlet."""
+    return or_(
+        Guest.outlet_id == outlet_id,
+        exists(
+            select(Reservation.id).where(
+                Reservation.guest_id == Guest.id,
+                Reservation.outlet_id == outlet_id,
+            )
+        ),
+    )
+
+
+def _filter_outlet_notes(notes: Any, outlet_id: int) -> List[Dict[str, Any]]:
+    """Return only notes belonging to this outlet (or legacy notes without outlet_id)."""
+    return [n for n in (notes or []) if n.get("outlet_id") in (None, outlet_id)]
+
+
+async def _ensure_guest_in_outlet(
+    session: AsyncSession,
+    client_id: int,
+    outlet_id: int,
+    guest_id: int,
+    *,
+    lock: bool = False,
+) -> Optional[Guest]:
+    stmt = select(Guest).where(
+        Guest.id == guest_id,
+        Guest.client_id == client_id,
+        _guest_outlet_filter(outlet_id),
+    )
+    if lock:
+        stmt = stmt.with_for_update()
+    return (await session.execute(stmt)).scalars().first()
 
 
 async def get_outlet_guests(
@@ -170,7 +206,7 @@ async def get_outlet_guests(
                 "nationality": g.nationality,
                 "special_preferences": g.special_preferences,
                 "tags": g.tags or [],
-                "notes": g.notes or [],
+                "notes": _filter_outlet_notes(g.notes, outlet_id),
                 "total_stays": total_stays,
                 "total_nights": total_nights,
                 "total_spend": round(total_spend, 2),
@@ -208,7 +244,11 @@ async def get_guest_by_id(
     """
     stmt = (
         select(Guest)
-        .where(Guest.id == guest_id, Guest.client_id == client_id)
+        .where(
+            Guest.id == guest_id,
+            Guest.client_id == client_id,
+            _guest_outlet_filter(outlet_id),
+        )
         .options(
             selectinload(Guest.reservations),
             selectinload(Guest.folios),
@@ -274,7 +314,7 @@ async def get_guest_by_id(
         "nationality": g.nationality,
         "special_preferences": g.special_preferences,
         "tags": g.tags or [],
-        "notes": g.notes or [],
+        "notes": _filter_outlet_notes(g.notes, outlet_id),
         "total_stays": total_stays,
         "total_nights": total_nights,
         "total_spend": round(total_spend, 2),
@@ -562,8 +602,8 @@ async def update_crm_guest(
     """
     Updates an existing guest's demographic, address, corporate, or preference fields.
     """
-    guest = await session.get(Guest, guest_id)
-    if not guest or guest.client_id != client_id:
+    guest = await _ensure_guest_in_outlet(session, client_id, outlet_id, guest_id)
+    if not guest:
         raise ValueError("Guest not found.")
 
     for field in (
@@ -634,8 +674,8 @@ async def verify_guest_kyc(
     """
     Verifies or updates guest identity document KYC.
     """
-    guest = await session.get(Guest, guest_id)
-    if not guest or guest.client_id != client_id:
+    guest = await _ensure_guest_in_outlet(session, client_id, outlet_id, guest_id)
+    if not guest:
         raise ValueError("Guest not found.")
 
     guest.id_verified = verified
@@ -665,10 +705,7 @@ async def add_guest_crm_note(
     if not clean_note:
         raise ValueError("Note text cannot be empty.")
 
-    guest_res = await session.execute(
-        select(Guest).where(Guest.id == guest_id, Guest.client_id == client_id).with_for_update()
-    )
-    guest = guest_res.scalars().first()
+    guest = await _ensure_guest_in_outlet(session, client_id, outlet_id, guest_id, lock=True)
     if not guest:
         raise ValueError("Guest not found.")
 
@@ -698,8 +735,8 @@ async def set_guest_blacklist(
     """
     Blacklists or un-blacklists a guest.
     """
-    guest = await session.get(Guest, guest_id)
-    if not guest or guest.client_id != client_id:
+    guest = await _ensure_guest_in_outlet(session, client_id, outlet_id, guest_id)
+    if not guest:
         raise ValueError("Guest not found.")
 
     guest.is_blacklisted = is_blacklisted

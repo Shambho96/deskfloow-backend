@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.rate_limit import public_token_rate_limiter
 from app.db.session import get_db
 from app.models.reservation import Reservation
 from app.models.outlet import Outlet
@@ -74,7 +75,7 @@ async def _load_valid_reservation(session: AsyncSession, token: str) -> Reservat
     if not res:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Registration link not found.")
 
-    if res.status in ("CANCELLED", "NO_SHOW"):
+    if res.status in ("CANCELLED", "NO_SHOW", "CHECKED_OUT"):
         raise HTTPException(
             status_code=status.HTTP_410_GONE,
             detail="This reservation is no longer active.",
@@ -118,7 +119,9 @@ def _serialize_registration(res: Reservation, hotel_name: str) -> PublicGuestReg
     )
 
 
-@router.get("/{token}", response_model=PublicGuestRegistrationResponse)
+@router.get(
+    "/{token}", response_model=PublicGuestRegistrationResponse, dependencies=[Depends(public_token_rate_limiter)]
+)
 async def get_public_guest_registration(
     token: str,
     db: AsyncSession = Depends(get_db),
@@ -129,7 +132,9 @@ async def get_public_guest_registration(
     return _serialize_registration(res, hotel_name)
 
 
-@router.post("/{token}", response_model=PublicGuestRegistrationResponse)
+@router.post(
+    "/{token}", response_model=PublicGuestRegistrationResponse, dependencies=[Depends(public_token_rate_limiter)]
+)
 async def submit_public_guest_registration(
     token: str,
     payload: PublicGuestRegistrationSubmit,

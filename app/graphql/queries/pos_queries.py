@@ -3,6 +3,7 @@ from typing import List, Optional
 import strawberry
 from strawberry.types import Info
 
+from app.core.rate_limit import public_token_rate_limiter
 from app.db.session import AsyncSessionLocal
 from app.graphql.helpers import get_auth_context
 from app.graphql.types.pos_types import (
@@ -234,7 +235,8 @@ class PosQuery:
             return [_to_kot_gql(k) for k in rows]
 
     @strawberry.field
-    async def guest_qr_menu(self, token: str) -> GuestQrMenuGql:
+    async def guest_qr_menu(self, info: Info, token: str) -> GuestQrMenuGql:
+        public_token_rate_limiter(info.context.request)
         async with AsyncSessionLocal() as db:
             data = await get_guest_qr_menu(db, token)
             cat_names = data["category_names"]

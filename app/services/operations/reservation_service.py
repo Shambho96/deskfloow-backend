@@ -1010,6 +1010,8 @@ async def check_out_guest(
 
     res.status = "CHECKED_OUT"
     res.actual_check_out_time = now
+    res.registration_token_expires_at = now
+    res.pos_order_token = None
     if folio:
         _refresh_folio_status(folio, user_id)
 
