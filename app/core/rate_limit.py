@@ -2,12 +2,33 @@
 Distributed Redis rate limiter with automatic in-memory sliding-window fallback.
 """
 
+import ipaddress
 import time
 from collections import defaultdict, deque
 from typing import Deque, Dict
 from fastapi import HTTPException, Request, status
 
 from app.core.redis_client import redis_incr_window
+
+
+def _is_trusted_proxy_ip(ip_str: str) -> bool:
+    try:
+        ip_obj = ipaddress.ip_address(ip_str)
+        return ip_obj.is_private or ip_obj.is_loopback
+    except ValueError:
+        return False
+
+
+def _extract_client_ip(request: Request) -> str:
+    direct_ip = request.client.host if request.client and request.client.host else "unknown"
+    if _is_trusted_proxy_ip(direct_ip):
+        real_ip = (request.headers.get("x-real-ip") or "").strip()
+        if real_ip:
+            return real_ip
+        xff = (request.headers.get("x-forwarded-for") or "").strip()
+        if xff:
+            return xff.split(",")[0].strip() or direct_ip
+    return direct_ip
 
 
 class SlidingWindowRateLimiter:
@@ -27,7 +48,7 @@ class SlidingWindowRateLimiter:
         self._hits: Dict[str, Deque[float]] = defaultdict(deque)
 
     async def __call__(self, request: Request) -> None:
-        client_ip = request.client.host if request.client else "unknown"
+        client_ip = _extract_client_ip(request)
         redis_count = await redis_incr_window(f"rl:{self.scope}:{client_ip}", self.window_seconds)
         if redis_count is not None:
             if redis_count > self.max_requests:
