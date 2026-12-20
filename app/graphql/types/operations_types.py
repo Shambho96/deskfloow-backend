@@ -162,6 +162,8 @@ class AvailableRoomType:
     is_shared_room: bool = False
     bed_capacity: int = 1
     active_occupancy_count: int = 0
+    floor_number: Optional[int] = None
+    floor_name: Optional[str] = None
 
 
 @strawberry.type
@@ -181,6 +183,9 @@ class RoomChangeQuoteType:
     new_total: float
     difference: float
     requires_confirmation: bool
+    past_nights: int = 0
+    remaining_nights: int = 0
+    is_hourly: bool = False
 
 
 @strawberry.type
@@ -210,6 +215,8 @@ class OperationsBoardRoomType:
     is_shared_room: bool = False
     bed_capacity: int = 1
     active_occupancy_count: int = 0
+    floor_number: Optional[int] = None
+    floor_name: Optional[str] = None
 
 
 @strawberry.type
