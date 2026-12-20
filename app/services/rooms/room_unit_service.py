@@ -205,10 +205,30 @@ async def update_room(
         room.floor_id = floor_id
 
     if category_id != "UNSET":
-        if category_id is None:
+        next_cat_id = None if category_id is None else int(category_id)
+        if next_cat_id != room.category_id:
+            from app.models.reservation import Reservation
+
+            active_res = (
+                await db.execute(
+                    select(Reservation.id)
+                    .where(
+                        Reservation.outlet_id == ctx.outlet_id,
+                        Reservation.room_id == room.id,
+                        Reservation.status.in_(("RESERVED", "CHECKED_IN")),
+                    )
+                    .limit(1)
+                )
+            ).first()
+            if active_res:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f'Cannot change category of room "{room.room_number}" while active reservations exist on it.',
+                )
+        if next_cat_id is None:
             room.category_id = None
         else:
-            cat = await db.get(RoomCategory, int(category_id))
+            cat = await db.get(RoomCategory, next_cat_id)
             if (
                 not cat
                 or cat.client_id != int(ctx.client_id)
@@ -219,7 +239,7 @@ async def update_room(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=f"Invalid category ID {category_id}.",
                 )
-            room.category_id = int(category_id)
+            room.category_id = next_cat_id
 
     if room_number is not None:
         clean_num = room_number.strip()
@@ -262,9 +282,47 @@ async def update_room(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Invalid room status. Must be one of: {list(VALID_ROOM_STATUSES)}",
             )
+        if s_upper != "OCCUPIED":
+            from app.models.reservation import Reservation
+
+            has_checked_in = (
+                await db.execute(
+                    select(Reservation.id)
+                    .where(
+                        Reservation.outlet_id == ctx.outlet_id,
+                        Reservation.room_id == room.id,
+                        Reservation.status == "CHECKED_IN",
+                    )
+                    .limit(1)
+                )
+            ).first()
+            if has_checked_in:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f'Cannot change room "{room.room_number}" status to {s_upper} while a guest is CHECKED_IN.',
+                )
         room.status = s_upper
 
     if is_active is not None:
+        if not is_active and room.is_active:
+            from app.models.reservation import Reservation
+
+            active_res = (
+                await db.execute(
+                    select(Reservation.id)
+                    .where(
+                        Reservation.outlet_id == ctx.outlet_id,
+                        Reservation.room_id == room.id,
+                        Reservation.status.in_(("RESERVED", "CHECKED_IN")),
+                    )
+                    .limit(1)
+                )
+            ).first()
+            if active_res:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f'Cannot deactivate room "{room.room_number}" while active reservations exist on it.',
+                )
         room.is_active = is_active
 
     next_shared = bool(is_shared_room) if is_shared_room is not None else bool(room.is_shared_room)
@@ -333,6 +391,26 @@ async def update_room_status(db: AsyncSession, ctx: UserContext, room_id: int, n
             detail=f"Room with ID {room_id} not found.",
         )
 
+    if s_upper != "OCCUPIED":
+        from app.models.reservation import Reservation
+
+        has_checked_in = (
+            await db.execute(
+                select(Reservation.id)
+                .where(
+                    Reservation.outlet_id == ctx.outlet_id,
+                    Reservation.room_id == room.id,
+                    Reservation.status == "CHECKED_IN",
+                )
+                .limit(1)
+            )
+        ).first()
+        if has_checked_in:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f'Cannot change room "{room.room_number}" status to {s_upper} while a guest is CHECKED_IN.',
+            )
+
     room.status = s_upper
     await db.commit()
     await db.refresh(room)
@@ -364,6 +442,25 @@ async def delete_room(db: AsyncSession, ctx: UserContext, room_id: int) -> Dict[
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f'Cannot delete room "{room.room_number}" while it is OCCUPIED by a guest.',
+        )
+
+    from app.models.reservation import Reservation
+
+    active_res = (
+        await db.execute(
+            select(Reservation.id)
+            .where(
+                Reservation.outlet_id == ctx.outlet_id,
+                Reservation.room_id == room.id,
+                Reservation.status.in_(("RESERVED", "CHECKED_IN")),
+            )
+            .limit(1)
+        )
+    ).first()
+    if active_res:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f'Cannot delete room "{room.room_number}" while active or upcoming reservations exist on it.',
         )
 
     room.is_active = False

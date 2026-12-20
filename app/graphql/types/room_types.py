@@ -76,6 +76,7 @@ class RoomCategoryType:
     name: str
     code: Optional[str] = None
     base_price: float
+    hourly_rate: Optional[float] = None
     max_adults: int
     max_children: int
     amenities: List[str]
@@ -187,6 +188,7 @@ class CreateRoomCategoryInput:
     max_adults: int = 2
     max_children: int = 1
     amenities: Optional[List[str]] = None
+    hourly_rate: Optional[float] = None
 
 
 @strawberry.input
@@ -198,6 +200,7 @@ class UpdateRoomCategoryInput:
     max_children: Optional[int] = None
     amenities: Optional[List[str]] = None
     is_active: Optional[bool] = None
+    hourly_rate: Optional[float] = None
 
 
 @strawberry.input

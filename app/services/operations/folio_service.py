@@ -164,10 +164,11 @@ async def add_folio_charge(
     if not folio_row or folio_row.client_id != client_id or folio_row.outlet_id != outlet_id:
         raise BookingError("Folio not found.", "FOLIO_NOT_FOUND")
 
-    if explicit_tax is None:
-        from app.services.tax_service import resolve_gst_rate
+    from app.services.tax_service import is_outlet_tax_inclusive, resolve_gst_rate
 
+    if explicit_tax is None:
         tax_rate = await resolve_gst_rate(session, int(folio_row.outlet_id), category, unit_price)
+    tax_inclusive = await is_outlet_tax_inclusive(session, int(folio_row.outlet_id))
 
     res = (
         (await session.execute(select(Reservation).where(Reservation.id == folio_row.reservation_id).with_for_update()))
@@ -185,9 +186,15 @@ async def add_folio_charge(
     if folio.status == "VOID":
         raise BookingError("Cannot post charges to a void folio.", "FOLIO_VOID")
 
-    line_sub = money(unit_price * quantity)
-    tax_amount = money(line_sub * tax_rate / Decimal("100"))
-    total_amount = money(line_sub + tax_amount)
+    gross_sub = money(unit_price * quantity)
+    if tax_inclusive and tax_rate > ZERO:
+        line_sub = money(gross_sub * Decimal("100") / (Decimal("100") + tax_rate))
+        tax_amount = money(gross_sub - line_sub)
+        total_amount = gross_sub
+    else:
+        line_sub = gross_sub
+        tax_amount = money(line_sub * tax_rate / Decimal("100"))
+        total_amount = money(line_sub + tax_amount)
     service_ref_id = str(data.get("service_ref_id") or "").strip() or None
 
     item = FolioLineItem(

@@ -18,7 +18,7 @@ from app.models.folio import GuestFolio, FolioLineItem, FolioPayment
 from app.models.housekeeping import HousekeepingTask, MaintenanceTicket
 from app.models.audit_log import OperationalAuditLog
 from app.services.idempotency_service import check_or_lock_idempotency, finalize_idempotency
-from app.services.tax_service import compute_room_charges_for_outlet, resolve_gst_rate
+from app.services.tax_service import compute_room_charges_for_outlet, is_outlet_tax_inclusive, resolve_gst_rate
 from app.services.operations.common import (
     ACTIVE_STAY_STATUSES,
     BLACKLIST_OVERRIDE_ROLES,
@@ -283,6 +283,7 @@ async def validate_room_availability(
     req_ci_t = check_in_time or def_ci
     req_co_t = check_out_time or def_co
 
+    today = business_today()
     stmt = select(
         Reservation.id,
         Reservation.check_in_date,
@@ -290,20 +291,26 @@ async def validate_room_availability(
         Reservation.check_out_date,
         Reservation.check_out_time,
         Reservation.is_shared_booking,
+        Reservation.status,
     ).where(
         Reservation.outlet_id == outlet_id,
         Reservation.room_id == room_id,
         Reservation.status.in_(ACTIVE_STAY_STATUSES),
-        _date_range_overlaps_inclusive(check_in, check_out),
+        or_(
+            _date_range_overlaps_inclusive(check_in, check_out),
+            and_(Reservation.status == "CHECKED_IN", Reservation.check_out_date < today),
+        ),
     )
     if exclude_reservation_id:
         stmt = stmt.where(Reservation.id != exclude_reservation_id)
     raw_rows = (await session.execute(stmt.with_for_update())).all()
-    overlapping = [
-        (int(r[0]), r[1], r[2] or def_ci, r[3], r[4] or def_co, bool(r[5]))
-        for r in raw_rows
-        if _stays_overlap_dt(r[1], r[2] or def_ci, r[3], r[4] or def_co, check_in, req_ci_t, check_out, req_co_t, buf)
-    ]
+    overlapping = []
+    for r in raw_rows:
+        eff_co_d = max(r[3], today + timedelta(days=1)) if (r[6] == "CHECKED_IN" and r[3] < today) else r[3]
+        if _stays_overlap_dt(
+            r[1], r[2] or def_ci, eff_co_d, r[4] or def_co, check_in, req_ci_t, check_out, req_co_t, buf
+        ):
+            overlapping.append((int(r[0]), r[1], r[2] or def_ci, eff_co_d, r[4] or def_co, bool(r[5])))
     if is_shared_booking and (not room.is_shared_room or int(room.bed_capacity or 1) <= 1):
         raise BookingError(
             f"Room #{room.room_number} is a private room and does not support shared bed bookings.",
@@ -389,6 +396,7 @@ async def validate_category_availability(
     req_s = datetime.combine(check_in, req_ci_t)
     req_e = datetime.combine(check_out, req_co_t) + timedelta(minutes=buf)
 
+    today = business_today()
     res_stmt = select(
         Reservation.room_id,
         Reservation.check_in_date,
@@ -396,19 +404,24 @@ async def validate_category_availability(
         Reservation.check_out_date,
         Reservation.check_out_time,
         Reservation.is_shared_booking,
+        Reservation.status,
     ).where(
         Reservation.outlet_id == outlet_id,
         Reservation.category_id == category_id,
         Reservation.status.in_(ACTIVE_STAY_STATUSES),
-        _date_range_overlaps_inclusive(check_in, check_out),
+        or_(
+            _date_range_overlaps_inclusive(check_in, check_out),
+            and_(Reservation.status == "CHECKED_IN", Reservation.check_out_date < today),
+        ),
     )
     if exclude_reservation_id:
         res_stmt = res_stmt.where(Reservation.id != exclude_reservation_id)
     raw_overlapping = (await session.execute(res_stmt)).all()
     overlapping_intervals = []
-    for rid, ci_d, ci_t, co_d, co_t, shared in raw_overlapping:
+    for rid, ci_d, ci_t, co_d, co_t, shared, st in raw_overlapping:
+        eff_co_d = max(co_d, today + timedelta(days=1)) if (st == "CHECKED_IN" and co_d < today) else co_d
         s = datetime.combine(ci_d, ci_t or def_ci)
-        e = datetime.combine(co_d, co_t or def_co) + timedelta(minutes=buf)
+        e = datetime.combine(eff_co_d, co_t or def_co) + timedelta(minutes=buf)
         if s < req_e and e > req_s:
             overlapping_intervals.append((int(rid) if rid is not None else None, s, e, bool(shared)))
 
@@ -417,8 +430,19 @@ async def validate_category_availability(
         int(rid): (bool(is_shared), max(1, int(cap or 1)) if is_shared else 1) for rid, is_shared, cap in active_rooms
     }
 
-    # Check every unique timestamp slice in [req_s, req_e)
-    check_points = sorted({req_s} | {max(req_s, min(req_e, s)) for _, s, e, _ in overlapping_intervals})
+    # Check every unique timestamp slice in [req_s, req_e), including maintenance block boundary dates
+    block_points = set()
+    for _, b_from, b_to in blocks:
+        if b_from:
+            b_start_dt = datetime.combine(b_from, time.min)
+            if b_start_dt < req_e:
+                block_points.add(max(req_s, b_start_dt))
+        if b_to:
+            b_after_dt = datetime.combine(b_to + timedelta(days=1), time.min)
+            if req_s < b_after_dt < req_e:
+                block_points.add(b_after_dt)
+
+    check_points = sorted({req_s} | {max(req_s, min(req_e, s)) for _, s, e, _ in overlapping_intervals} | block_points)
     min_available: Optional[int] = None
     for pt in check_points:
         if pt >= req_e:
@@ -428,23 +452,29 @@ async def validate_category_availability(
             int(rid) for rid, b_from, b_to in blocks if b_from <= pt_date and (b_to is None or pt_date <= b_to)
         }
         stays_here = [(rid, shared) for rid, s, e, shared in overlapping_intervals if s <= pt < e]
-        unassigned_here = sum(1 for rid, _ in stays_here if rid is None)
+        unassigned_private = sum(1 for rid, shared in stays_here if rid is None and not shared)
+        unassigned_shared = sum(1 for rid, shared in stays_here if rid is None and shared)
         assigned_by_room: Dict[int, List[bool]] = {}
         for rid, shared in stays_here:
             if rid is not None:
                 assigned_by_room.setdefault(rid, []).append(shared)
 
         if is_shared_booking:
-            available_slots = 0
+            empty_room_caps: List[int] = []
+            partial_shared_beds = 0
             for rid, (is_shared, cap) in room_meta.items():
                 if rid in blocked_ids:
                     continue
                 room_stays = assigned_by_room.get(rid, [])
                 if not room_stays:
-                    available_slots += cap if is_shared else 1
+                    empty_room_caps.append(cap if is_shared else 1)
                 elif is_shared and cap > 1 and all(room_stays):
-                    available_slots += max(0, cap - len(room_stays))
-            avail = available_slots - unassigned_here
+                    partial_shared_beds += max(0, cap - len(room_stays))
+            # Reserve full empty rooms for unassigned private bookings first (consume smallest rooms first)
+            empty_room_caps.sort()
+            remaining_empty_caps = empty_room_caps[unassigned_private:]
+            available_slots = sum(remaining_empty_caps) + partial_shared_beds
+            avail = available_slots - unassigned_shared
             if avail <= 0:
                 raise BookingError(
                     f"All {category.name} rooms/beds are booked during {pt.strftime('%d %b %H:%M')}.",
@@ -452,6 +482,7 @@ async def validate_category_availability(
                 )
         else:
             occupied_room_ids = set(assigned_by_room.keys()) | blocked_ids
+            unassigned_here = unassigned_private + unassigned_shared
             avail = len(set(room_meta.keys()) - occupied_room_ids) - unassigned_here
             if avail <= 0:
                 raise BookingError(
@@ -567,34 +598,112 @@ def refund_due(folio: Optional[GuestFolio]) -> Decimal:
     return max(ZERO, money(folio.paid_amount) - money(folio.grand_total))
 
 
+def _recalculate_folio_totals(res: Reservation, folio: Optional[GuestFolio]) -> None:
+    if not folio or folio.status not in ("OPEN", "SETTLED"):
+        return
+    folio.subtotal = money(sum((money(li.total_amount) - money(li.tax_amount) for li in folio.line_items), ZERO))
+    folio.tax_total = money(sum((money(li.tax_amount) for li in folio.line_items), ZERO))
+    folio.grand_total = max(ZERO, money(folio.subtotal + folio.tax_total - money(folio.discount_amount or 0)))
+    res.tax_amount = money(folio.tax_total)
+    res.grand_total = money(folio.grand_total)
+    _refresh_folio_status(folio)
+
+
 def _apply_room_pricing(
     res: Reservation,
     folio: Optional[GuestFolio],
     rate: Decimal,
-    nights: int,
+    units: int,
     tax_rate_override: Optional[Decimal] = None,
+    is_hourly: Optional[bool] = None,
+    tax_inclusive: bool = False,
 ) -> None:
     """Single authoritative tariff + folio recomputation. Never hides an overpayment (refund due is derived)."""
-    total, tax_rate, tax, grand = compute_room_charges(rate, nights, tax_rate_override=tax_rate_override)
+    hourly = bool(res.is_hourly_booking) if is_hourly is None else bool(is_hourly)
+    gross_total, tax_rate, tax, grand = compute_room_charges(rate, units, tax_rate_override=tax_rate_override)
+    if tax_inclusive and tax_rate > ZERO:
+        total = money(gross_total * Decimal("100") / (Decimal("100") + tax_rate))
+        tax = money(gross_total - total)
+        grand = gross_total
+    else:
+        total = gross_total
     res.rate_per_night = money(rate)
     res.total_room_charges = total
     res.tax_amount = tax
     res.grand_total = grand
     if not folio or folio.status not in ("OPEN", "SETTLED"):
         return
-    room_item = next((li for li in folio.line_items if li.charge_category == "ROOM_CHARGE"), None)
+    room_items = [li for li in folio.line_items if li.charge_category == "ROOM_CHARGE"]
+    room_item = room_items[0] if room_items else None
     if room_item:
-        room_item.description = f"Room Tariff ({nights} night{'s' if nights != 1 else ''} @ ₹{money(rate)}/nt)"
+        room_item.description = (
+            f"Room Tariff ({units} hour{'s' if units != 1 else ''} @ ₹{money(rate)}/hr)"
+            if hourly
+            else f"Room Tariff ({units} night{'s' if units != 1 else ''} @ ₹{money(rate)}/nt)"
+        )
         room_item.unit_price = money(rate)
-        room_item.quantity = nights
+        room_item.quantity = units
         room_item.tax_rate = tax_rate
         room_item.tax_amount = tax
         room_item.total_amount = grand
-    others = [li for li in folio.line_items if li.charge_category != "ROOM_CHARGE"]
-    folio.subtotal = money(total + sum((money(li.unit_price) * li.quantity for li in others), ZERO))
-    folio.tax_total = money(tax + sum((money(li.tax_amount) for li in others), ZERO))
-    folio.grand_total = max(ZERO, money(folio.subtotal + folio.tax_total - money(folio.discount_amount or 0)))
-    _refresh_folio_status(folio)
+        for extra_room_item in room_items[1:]:
+            folio.line_items.remove(extra_room_item)
+    _recalculate_folio_totals(res, folio)
+
+
+async def _recompute_meal_plan_for_folio(
+    session: AsyncSession,
+    client_id: int,
+    outlet_id: int,
+    user_id: Optional[int],
+    res: Reservation,
+    folio: Optional[GuestFolio],
+    effective_check_out: date,
+) -> None:
+    """Recomputes meal plan line items on folio when stay dates, guest counts, or rates change."""
+    if not res.meal_plan_id or not folio or folio.status not in ("OPEN", "SETTLED"):
+        return
+    from app.models.meal_plan import MealPlan
+    from app.services.meal_plan_service import calculate_meal_plan_charges
+
+    plan = await session.get(MealPlan, int(res.meal_plan_id))
+    if not plan:
+        return
+    prefix = f"{plan.code} · "
+    old_meal_items = [li for li in list(folio.line_items) if (li.description or "").startswith(prefix)]
+    for old_li in old_meal_items:
+        folio.line_items.remove(old_li)
+        await session.delete(old_li)
+
+    _, meal_items, _, _, meal_grand = await calculate_meal_plan_charges(
+        session,
+        outlet_id,
+        int(res.meal_plan_id),
+        res.check_in_date,
+        effective_check_out,
+        res.adults_count,
+        res.children_count,
+        money(res.rate_per_night),
+    )
+    for m_item in meal_items:
+        li = FolioLineItem(
+            client_id=client_id,
+            outlet_id=outlet_id,
+            folio_id=folio.id,
+            charge_category=m_item["charge_category"],
+            description=m_item["description"],
+            unit_price=m_item["unit_price"],
+            quantity=m_item["quantity"],
+            tax_rate=m_item["tax_rate"],
+            tax_amount=m_item["tax_amount"],
+            total_amount=m_item["total_amount"],
+            posted_by_user_id=user_id,
+            posted_at=utc_now(),
+        )
+        folio.line_items.append(li)
+        session.add(li)
+    res.meal_charges_total = meal_grand
+    _recalculate_folio_totals(res, folio)
 
 
 def _refresh_folio_status(folio: GuestFolio, user_id: Optional[int] = None) -> None:
@@ -844,6 +953,8 @@ async def create_reservation(
     check_in_t = _parse_time_str(data.get("check_in_time"), def_ci)
     check_out_t = _parse_time_str(data.get("check_out_time"), def_co)
     is_hourly, billable_units = _compute_stay_units(check_in, check_in_t, check_out, check_out_t)
+    if check_in < business_today():
+        raise BookingError("Check-in date cannot be in the past.", "PAST_CHECKIN_DATE")
 
     phone = validate_guest_phone(data.get("guest_phone"))
     if not (data.get("guest_first_name") or "").strip():
@@ -896,7 +1007,7 @@ async def create_reservation(
         room = await session.get(Room, int(room_id))
         if room.category_id and room.category_id != category_id:
             raise BookingError("Selected room does not belong to the selected room category.", "ROOM_CATEGORY_MISMATCH")
-        if instant or check_in <= business_today():
+        if instant:
             _assert_room_ready(room, allow_shared_occupied=is_shared_booking)
     elif instant:
         room = await _pick_ready_room(
@@ -924,7 +1035,9 @@ async def create_reservation(
         rate = default_rate(room, category)
     if rate < ZERO:
         raise BookingError("Room rate cannot be negative.", "INVALID_RATE")
-    total, tax_rate, tax, grand = await compute_room_charges_for_outlet(session, outlet_id, rate, billable_units)
+    total, tax_rate, tax, grand = await compute_room_charges_for_outlet(
+        session, outlet_id, rate, billable_units, is_hourly=is_hourly
+    )
 
     meal_plan_id = data.get("meal_plan_id")
     meal_items: List[Dict[str, Any]] = []
@@ -1260,33 +1373,92 @@ async def check_out_guest(
     now = utc_now()
     actual_date = to_business_date(now)
     folio = _primary_folio(res)
-    scheduled_nights = (res.check_out_date - res.check_in_date).days
-    # Minimum one chargeable night (pre-existing rule); a same-day departure is charged one night.
-    stayed_nights = max(1, (actual_date - res.check_in_date).days)
+    if not res.is_hourly_booking:
+        scheduled_nights = (res.check_out_date - res.check_in_date).days
+        # Minimum one chargeable night (pre-existing rule); a same-day departure is charged one night.
+        stayed_nights = max(1, (actual_date - res.check_in_date).days)
 
-    if actual_date < res.check_out_date and stayed_nights < scheduled_nights:
-        before = _snapshot(res)
-        original_total = money(res.grand_total)
-        _apply_room_pricing(res, folio, money(res.rate_per_night), stayed_nights)
-        _audit(
-            session,
-            client_id,
-            outlet_id,
-            user_id,
-            "EARLY_CHECKOUT_ADJUSTMENT",
-            res.id,
-            old=before,
-            new={
-                **_snapshot(res),
-                "scheduled_nights": scheduled_nights,
-                "nights_stayed": stayed_nights,
-                "actual_checkout_date": actual_date.isoformat(),
-                "original_total": float(original_total),
-                "revised_total": float(res.grand_total),
-                "adjustment": float(money(res.grand_total) - original_total),
-                "refund_due": float(refund_due(folio)),
-            },
-        )
+        if actual_date < res.check_out_date and stayed_nights < scheduled_nights:
+            before = _snapshot(res)
+            original_total = money(res.grand_total)
+            resolved_tax_rate = await resolve_gst_rate(session, outlet_id, "ROOM_CHARGE", money(res.rate_per_night))
+            tax_inc = await is_outlet_tax_inclusive(session, outlet_id)
+            _apply_room_pricing(
+                res,
+                folio,
+                money(res.rate_per_night),
+                stayed_nights,
+                tax_rate_override=resolved_tax_rate,
+                tax_inclusive=tax_inc,
+            )
+            await _recompute_meal_plan_for_folio(
+                session,
+                client_id,
+                outlet_id,
+                user_id,
+                res,
+                folio,
+                res.check_in_date + timedelta(days=stayed_nights),
+            )
+            _audit(
+                session,
+                client_id,
+                outlet_id,
+                user_id,
+                "EARLY_CHECKOUT_ADJUSTMENT",
+                res.id,
+                old=before,
+                new={
+                    **_snapshot(res),
+                    "scheduled_nights": scheduled_nights,
+                    "nights_stayed": stayed_nights,
+                    "actual_checkout_date": actual_date.isoformat(),
+                    "original_total": float(original_total),
+                    "revised_total": float(res.grand_total),
+                    "adjustment": float(money(res.grand_total) - original_total),
+                    "refund_due": float(refund_due(folio)),
+                },
+            )
+        elif actual_date > res.check_out_date and stayed_nights > scheduled_nights:
+            before = _snapshot(res)
+            original_total = money(res.grand_total)
+            resolved_tax_rate = await resolve_gst_rate(session, outlet_id, "ROOM_CHARGE", money(res.rate_per_night))
+            tax_inc = await is_outlet_tax_inclusive(session, outlet_id)
+            _apply_room_pricing(
+                res,
+                folio,
+                money(res.rate_per_night),
+                stayed_nights,
+                tax_rate_override=resolved_tax_rate,
+                tax_inclusive=tax_inc,
+            )
+            await _recompute_meal_plan_for_folio(
+                session,
+                client_id,
+                outlet_id,
+                user_id,
+                res,
+                folio,
+                res.check_in_date + timedelta(days=stayed_nights),
+            )
+            _audit(
+                session,
+                client_id,
+                outlet_id,
+                user_id,
+                "OVERSTAY_CHECKOUT_ADJUSTMENT",
+                res.id,
+                old=before,
+                new={
+                    **_snapshot(res),
+                    "scheduled_nights": scheduled_nights,
+                    "nights_stayed": stayed_nights,
+                    "actual_checkout_date": actual_date.isoformat(),
+                    "original_total": float(original_total),
+                    "revised_total": float(res.grand_total),
+                    "adjustment": float(money(res.grand_total) - original_total),
+                },
+            )
 
     res.status = "CHECKED_OUT"
     res.actual_check_out_time = now
@@ -1379,22 +1551,42 @@ async def revert_check_out(
             f"Room #{room.room_number} is currently under maintenance ({room.status}).", "ROOM_NOT_READY"
         )
 
-    # Ensure no other guest is currently checked into this room
-    other_in_house = (
-        await session.execute(
-            select(Reservation.id)
-            .where(
-                Reservation.outlet_id == outlet_id,
-                Reservation.room_id == room.id,
-                Reservation.id != res.id,
-                Reservation.status == "CHECKED_IN",
+    is_shared_revert = bool(res.is_shared_booking and room.is_shared_room and int(room.bed_capacity or 1) > 1)
+    # Ensure no other guest is currently checked into this private room
+    if not is_shared_revert:
+        other_in_house = (
+            await session.execute(
+                select(Reservation.id)
+                .where(
+                    Reservation.outlet_id == outlet_id,
+                    Reservation.room_id == room.id,
+                    Reservation.id != res.id,
+                    Reservation.status == "CHECKED_IN",
+                )
+                .limit(1)
             )
-            .limit(1)
-        )
-    ).first()
-    if other_in_house or room.status == "OCCUPIED":
+        ).first()
+        if other_in_house or room.status == "OCCUPIED":
+            raise BookingError(
+                f"Room #{room.room_number} is already occupied by another checked-in guest.",
+                "ROOM_UNAVAILABLE",
+            )
+
+    # Also verify no conflicting future/shared reservations took this room/bed after checkout
+    if not await validate_room_availability(
+        session,
+        outlet_id,
+        room.id,
+        res.check_in_date,
+        res.check_out_date,
+        exclude_reservation_id=res.id,
+        locked_room=room,
+        is_shared_booking=bool(res.is_shared_booking),
+        check_in_time=res.check_in_time,
+        check_out_time=res.check_out_time,
+    ):
         raise BookingError(
-            f"Room #{room.room_number} is already occupied by another checked-in guest.",
+            f"Room #{room.room_number} has a conflicting reservation or is full for these stay dates.",
             "ROOM_UNAVAILABLE",
         )
 
@@ -1403,12 +1595,24 @@ async def revert_check_out(
     scheduled_nights = max(1, (res.check_out_date - res.check_in_date).days)
 
     # Restore full scheduled nights tariff if early check-out had shortened billed nights
-    if folio:
+    if folio and not res.is_hourly_booking:
         room_item = next((li for li in folio.line_items if li.charge_category == "ROOM_CHARGE"), None)
-        if room_item and int(room_item.quantity) < scheduled_nights:
-            _apply_room_pricing(res, folio, money(res.rate_per_night), scheduled_nights)
+        if room_item and int(room_item.quantity) != scheduled_nights:
+            resolved_tax_rate = await resolve_gst_rate(session, outlet_id, "ROOM_CHARGE", money(res.rate_per_night))
+            tax_inc = await is_outlet_tax_inclusive(session, outlet_id)
+            _apply_room_pricing(
+                res,
+                folio,
+                money(res.rate_per_night),
+                scheduled_nights,
+                tax_rate_override=resolved_tax_rate,
+                tax_inclusive=tax_inc,
+            )
+            await _recompute_meal_plan_for_folio(session, client_id, outlet_id, user_id, res, folio, res.check_out_date)
         else:
             _refresh_folio_status(folio, user_id)
+    elif folio:
+        _refresh_folio_status(folio, user_id)
 
     res.status = "CHECKED_IN"
     res.actual_check_out_time = None
@@ -1447,12 +1651,35 @@ async def revert_check_out(
 
 
 def quote_room_change(res: Reservation, target_room: Room, target_category: RoomCategory) -> Dict[str, Any]:
-    nights = (res.check_out_date - res.check_in_date).days
+    is_hourly = bool(res.is_hourly_booking)
+    units = max(1, int(res.booked_hours or 1)) if is_hourly else max(1, (res.check_out_date - res.check_in_date).days)
     current_rate = money(res.rate_per_night)
     category_changed = target_category.id != res.category_id
-    new_rate = default_rate(target_room, target_category) if category_changed else current_rate
-    _, _, _, current_total = compute_room_charges(current_rate, nights)
-    _, _, _, new_total = compute_room_charges(new_rate, nights)
+    if category_changed:
+        new_rate = (
+            _default_hourly_rate(target_room, target_category)
+            if is_hourly
+            else default_rate(target_room, target_category)
+        )
+    else:
+        new_rate = current_rate
+    _, _, _, current_total = compute_room_charges(current_rate, units)
+
+    past_nights = 0
+    remaining_units = units
+    if res.status == "CHECKED_IN" and not is_hourly:
+        stayed = (business_today() - res.check_in_date).days
+        if 0 < stayed < units:
+            past_nights = stayed
+            remaining_units = units - stayed
+
+    if past_nights > 0 and category_changed:
+        _, _, _, past_total = compute_room_charges(current_rate, past_nights)
+        _, _, _, rem_total = compute_room_charges(new_rate, remaining_units)
+        new_total = money(past_total + rem_total)
+    else:
+        _, _, _, new_total = compute_room_charges(new_rate, units)
+
     return {
         "reservation_id": res.id,
         "target_room_id": target_room.id,
@@ -1462,7 +1689,10 @@ def quote_room_change(res: Reservation, target_room: Room, target_category: Room
         "target_category_id": target_category.id,
         "target_category_name": target_category.name,
         "category_changed": category_changed,
-        "nights": nights,
+        "nights": units,
+        "past_nights": past_nights,
+        "remaining_nights": remaining_units,
+        "is_hourly": is_hourly,
         "current_rate": current_rate,
         "new_rate": new_rate,
         "current_total": current_total,
@@ -1556,19 +1786,87 @@ async def reassign_room(
         check_out_time=res.check_out_time,
     ):
         raise BookingError("Target room is occupied or reserved for the stay period.", "ROOM_UNAVAILABLE")
-    if res.status == "CHECKED_IN" or res.check_in_date <= business_today():
+    if res.status == "CHECKED_IN":
         _assert_room_ready(locked_target, allow_shared_occupied=is_shared)
 
     before = _snapshot(res)
     res.room_id = new_room_id
     res.room = locked_target
     if quote["category_changed"]:
+        old_rate = money(res.rate_per_night)
         res.category_id = target_category.id
         res.category = target_category
-        resolved_tax_rate = await resolve_gst_rate(session, outlet_id, "ROOM_CHARGE", quote["new_rate"])
-        _apply_room_pricing(
-            res, _primary_folio(res), quote["new_rate"], quote["nights"], tax_rate_override=resolved_tax_rate
-        )
+        folio = _primary_folio(res)
+        tax_inc = await is_outlet_tax_inclusive(session, outlet_id)
+        if quote["past_nights"] > 0 and folio and folio.status in ("OPEN", "SETTLED"):
+            past_n = quote["past_nights"]
+            rem_n = quote["remaining_nights"]
+            old_tax_rate = await resolve_gst_rate(session, outlet_id, "ROOM_CHARGE", old_rate)
+            new_tax_rate = await resolve_gst_rate(session, outlet_id, "ROOM_CHARGE", quote["new_rate"])
+            p_gross, p_tr, p_tax, p_grand = compute_room_charges(old_rate, past_n, tax_rate_override=old_tax_rate)
+            r_gross, r_tr, r_tax, r_grand = compute_room_charges(
+                quote["new_rate"], rem_n, tax_rate_override=new_tax_rate
+            )
+            if tax_inc:
+                p_sub = money(p_gross * Decimal("100") / (Decimal("100") + p_tr)) if p_tr > ZERO else p_gross
+                p_tax, p_grand = money(p_gross - p_sub), p_gross
+                r_sub = money(r_gross * Decimal("100") / (Decimal("100") + r_tr)) if r_tr > ZERO else r_gross
+                r_tax, r_grand = money(r_gross - r_sub), r_gross
+            else:
+                p_sub, r_sub = p_gross, r_gross
+
+            res.rate_per_night = quote["new_rate"]
+            res.total_room_charges = money(p_sub + r_sub)
+            room_items = [li for li in folio.line_items if li.charge_category == "ROOM_CHARGE"]
+            if room_items:
+                first_li = room_items[0]
+                first_li.description = (
+                    f"Room Tariff — Prior Room ({past_n} night{'s' if past_n != 1 else ''} @ ₹{old_rate}/nt)"
+                )
+                first_li.unit_price = old_rate
+                first_li.quantity = past_n
+                first_li.tax_rate = p_tr
+                first_li.tax_amount = p_tax
+                first_li.total_amount = p_grand
+                for extra in room_items[1:]:
+                    folio.line_items.remove(extra)
+                    await session.delete(extra)
+            new_li = FolioLineItem(
+                client_id=client_id,
+                outlet_id=outlet_id,
+                folio_id=folio.id,
+                charge_category="ROOM_CHARGE",
+                description=(
+                    f"Room Tariff — {target_category.name} "
+                    f"({rem_n} night{'s' if rem_n != 1 else ''} @ ₹{quote['new_rate']}/nt)"
+                ),
+                unit_price=quote["new_rate"],
+                quantity=rem_n,
+                tax_rate=r_tr,
+                tax_amount=r_tax,
+                total_amount=r_grand,
+                posted_by_user_id=user_id,
+                posted_at=utc_now(),
+            )
+            folio.line_items.append(new_li)
+            session.add(new_li)
+            _recalculate_folio_totals(res, folio)
+        else:
+            slab_basis = (
+                max(quote["new_rate"], money(quote["new_rate"] * quote["nights"]))
+                if quote["is_hourly"]
+                else quote["new_rate"]
+            )
+            resolved_tax_rate = await resolve_gst_rate(session, outlet_id, "ROOM_CHARGE", slab_basis)
+            _apply_room_pricing(
+                res,
+                folio,
+                quote["new_rate"],
+                quote["nights"],
+                tax_rate_override=resolved_tax_rate,
+                is_hourly=quote["is_hourly"],
+                tax_inclusive=tax_inc,
+            )
 
     if res.status == "CHECKED_IN":
         if old_room_id and old_room_id in rooms:
@@ -1711,21 +2009,26 @@ async def update_reservation(
     )
     room_changed = target_room_id != res.room_id
 
+    was_hourly = bool(res.is_hourly_booking)
+    guests_changed = adults != res.adults_count or children != res.children_count
+
     # Pricing decision: never silently overwrite a negotiated rate (BUG-07 / policy 2)
     explicit_rate = data.get("rate_per_night")
     if explicit_rate is not None:
         rate = money(explicit_rate)
         if rate < ZERO:
             raise BookingError("Room rate per night cannot be negative.", "INVALID_RATE")
+    elif was_hourly != is_hourly:
+        # Switching between overnight and same-day hourly must switch to the matching unit rate
+        rate = _default_hourly_rate(target_room, category) if is_hourly else default_rate(target_room, category)
     elif category_changed:
-        rate = default_rate(target_room, category)
+        rate = _default_hourly_rate(target_room, category) if is_hourly else default_rate(target_room, category)
         if rate != money(res.rate_per_night) and not data.get("confirm_price_change"):
             if target_room is not None:
                 q = quote_room_change(res, target_room, category)
             else:
-                nights = (new_co - new_ci).days
-                _, _, _, cur_total = compute_room_charges(res.rate_per_night, nights)
-                _, _, _, new_total = compute_room_charges(rate, nights)
+                _, _, _, cur_total = compute_room_charges(res.rate_per_night, billable_units)
+                _, _, _, new_total = compute_room_charges(rate, billable_units)
                 q = {
                     "current_category_name": res.category.name if res.category else "",
                     "target_category_name": category.name,
@@ -1775,7 +2078,7 @@ async def update_reservation(
             check_out_time=new_co_t,
         ):
             raise BookingError("Selected room is occupied or reserved for these stay dates.", "ROOM_UNAVAILABLE")
-        if room_changed and (res.status == "CHECKED_IN" or new_ci <= business_today()):
+        if room_changed and res.status == "CHECKED_IN":
             _assert_room_ready(locked_target_room or target_room, allow_shared_occupied=new_shared)
 
     if res.status == "CHECKED_IN" and room_changed:
@@ -1870,15 +2173,23 @@ async def update_reservation(
     if data.get("reservation_notes") is not None:
         res.reservation_notes = data["reservation_notes"].strip() or None
 
-    if dates_changed or category_changed or rate != money(res.rate_per_night):
-        resolved_tax_rate = await resolve_gst_rate(session, outlet_id, "ROOM_CHARGE", rate)
-        _apply_room_pricing(res, _primary_folio(res), rate, billable_units, tax_rate_override=resolved_tax_rate)
-        if is_hourly:
-            for li in _primary_folio(res).line_items:
-                if li.charge_category == "ROOM_CHARGE":
-                    li.description = (
-                        f"Room Tariff ({billable_units} hour{'s' if billable_units != 1 else ''} @ ₹{money(rate)}/hr)"
-                    )
+    pricing_changed = dates_changed or category_changed or rate != money(res.rate_per_night) or was_hourly != is_hourly
+    folio = _primary_folio(res)
+    if pricing_changed:
+        slab_basis = max(rate, money(rate * billable_units)) if is_hourly else rate
+        resolved_tax_rate = await resolve_gst_rate(session, outlet_id, "ROOM_CHARGE", slab_basis)
+        tax_inc = await is_outlet_tax_inclusive(session, outlet_id)
+        _apply_room_pricing(
+            res,
+            folio,
+            rate,
+            billable_units,
+            tax_rate_override=resolved_tax_rate,
+            is_hourly=is_hourly,
+            tax_inclusive=tax_inc,
+        )
+    if (pricing_changed or guests_changed) and res.meal_plan_id:
+        await _recompute_meal_plan_for_folio(session, client_id, outlet_id, user_id, res, folio, new_co)
 
     after = _snapshot(res)
     if category_changed:
