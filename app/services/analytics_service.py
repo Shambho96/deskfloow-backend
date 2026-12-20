@@ -14,6 +14,9 @@ from app.models.folio import GuestFolio, FolioLineItem
 from app.models.housekeeping import HousekeepingTask, MaintenanceTicket
 
 
+from app.core.redis_client import cache_get_json, cache_set_json
+
+
 async def get_dashboard_analytics(
     session: AsyncSession,
     client_id: int,
@@ -25,6 +28,10 @@ async def get_dashboard_analytics(
     Computes comprehensive, real-time hotel operational & financial analytics for the Dashboard.
     Strictly isolated by client_id and outlet_id.
     """
+    cache_key = f"outlet:{outlet_id}:analytics:{target_date.isoformat()}:{trend_days}"
+    cached = await cache_get_json(cache_key)
+    if isinstance(cached, dict) and int(cached.get("outlet_id", 0)) == int(outlet_id):
+        return cached
     # 1. Fetch Outlet verification
     outlet_res = await session.execute(select(Outlet).where(Outlet.id == outlet_id, Outlet.client_id == client_id))
     outlet = outlet_res.scalar_one_or_none()
@@ -394,7 +401,7 @@ async def get_dashboard_analytics(
     )
 
     # Return complete aggregated payload
-    return {
+    payload = {
         "target_date": target_date.isoformat(),
         "outlet_id": int(outlet.id),
         "outlet_name": outlet.name,
@@ -437,3 +444,5 @@ async def get_dashboard_analytics(
             "total_guests": total_retention_guests,
         },
     }
+    await cache_set_json(cache_key, payload, 90)
+    return payload

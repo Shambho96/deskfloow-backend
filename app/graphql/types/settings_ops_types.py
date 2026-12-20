@@ -234,3 +234,10 @@ class StandardReportResultGql:
     columns: List[str]
     rows: List[List[str]]
     summary: List[str]
+
+
+@strawberry.type
+class OutletBookingPolicyGql:
+    default_check_in_time: str
+    default_check_out_time: str
+    turnover_buffer_minutes: int

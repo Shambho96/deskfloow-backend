@@ -65,6 +65,9 @@ async def lifespan(app: FastAPI):
             pass
 
     print(f"[INFO] Shutting down {settings.APP_NAME}...")
+    from app.core.redis_client import close_redis_client
+
+    await close_redis_client()
 
 
 is_prod = settings.ENVIRONMENT == "production"

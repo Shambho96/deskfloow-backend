@@ -17,6 +17,7 @@ from app.graphql.queries.settings_ops_queries import (
 )
 from app.graphql.types.settings_ops_types import (
     MealPlansConfigGql,
+    OutletBookingPolicyGql,
     OutletTaxRuleGql,
     OutletTaxSettingsGql,
     PublicGuestRegistrationGql,
@@ -352,3 +353,37 @@ class SettingsOpsMutation:
             await db.commit()
 
         return await fetch_public_guest_registration(token)
+
+    @strawberry.mutation
+    async def update_outlet_booking_policy(
+        self,
+        info: Info,
+        default_check_in_time: str,
+        default_check_out_time: str,
+        turnover_buffer_minutes: int,
+    ) -> OutletBookingPolicyGql:
+        from app.models.outlet import Outlet
+        from app.services.operations.reservation_service import _parse_time_str
+
+        ctx = get_auth_context(info)
+        if not ctx.is_manager:
+            raise ValueError("Only managers or owners can update booking time and buffer settings.")
+        ci_t = _parse_time_str(default_check_in_time, None)
+        co_t = _parse_time_str(default_check_out_time, None)
+        buf = max(0, min(720, int(turnover_buffer_minutes)))
+        async with AsyncSessionLocal() as db:
+            outlet = (await db.execute(select(Outlet).where(Outlet.id == int(ctx.outlet_id)))).scalar_one_or_none()
+            if not outlet:
+                raise ValueError("Outlet not found.")
+            outlet.default_check_in_time = ci_t
+            outlet.default_check_out_time = co_t
+            outlet.turnover_buffer_minutes = buf
+            await db.commit()
+        from app.core.redis_client import cache_delete
+
+        await cache_delete(f"outlet:{int(ctx.outlet_id)}:booking_policy")
+        return OutletBookingPolicyGql(
+            default_check_in_time=ci_t.strftime("%H:%M"),
+            default_check_out_time=co_t.strftime("%H:%M"),
+            turnover_buffer_minutes=buf,
+        )

@@ -8,6 +8,7 @@ from sqlalchemy import (
     Numeric,
     Date,
     DateTime,
+    Time,
     Integer,
     CheckConstraint,
     Index,
@@ -15,7 +16,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from typing import Optional, List, TYPE_CHECKING
-from datetime import date, datetime
+from datetime import date, datetime, time as dt_time
 from decimal import Decimal
 from app.db.base import Base, BigIntPK
 
@@ -66,6 +67,14 @@ class Reservation(Base):
 
     check_in_date: Mapped[date] = mapped_column(Date, nullable=False)
     check_out_date: Mapped[date] = mapped_column(Date, nullable=False)
+    check_in_time: Mapped[dt_time] = mapped_column(
+        Time, default=dt_time(12, 0), server_default="12:00:00", nullable=False
+    )
+    check_out_time: Mapped[dt_time] = mapped_column(
+        Time, default=dt_time(11, 0), server_default="11:00:00", nullable=False
+    )
+    is_hourly_booking: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    booked_hours: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     actual_check_in_time: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     actual_check_out_time: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     eta: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)

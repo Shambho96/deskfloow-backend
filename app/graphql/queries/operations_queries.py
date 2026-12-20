@@ -104,6 +104,10 @@ def map_reservation(res, room_number_override: object = _UNSET) -> ReservationTy
         category_name=res.category.name if res.category else "Standard",
         check_in_date=res.check_in_date.isoformat(),
         check_out_date=res.check_out_date.isoformat(),
+        check_in_time=res.check_in_time.strftime("%H:%M") if getattr(res, "check_in_time", None) else "12:00",
+        check_out_time=res.check_out_time.strftime("%H:%M") if getattr(res, "check_out_time", None) else "11:00",
+        is_hourly_booking=bool(getattr(res, "is_hourly_booking", False)),
+        booked_hours=getattr(res, "booked_hours", None),
         actual_check_in_time=res.actual_check_in_time.isoformat() if res.actual_check_in_time else None,
         actual_check_out_time=res.actual_check_out_time.isoformat() if res.actual_check_out_time else None,
         eta=res.eta,
@@ -249,6 +253,10 @@ class OperationsQuery:
                     )
                     if r["active_reservation"]
                     else None,
+                    active_reservations=[
+                        map_reservation(ar, room_number_override=r["room"].room_number)
+                        for ar in r.get("active_reservations", [])
+                    ],
                     is_shared_room=bool(getattr(r["room"], "is_shared_room", False)),
                     bed_capacity=int(getattr(r["room"], "bed_capacity", 1) or 1),
                     active_occupancy_count=int(r.get("active_occupancy_count", 0)),
@@ -497,13 +505,15 @@ class OperationsQuery:
         info: Info,
         check_in_date: str,
         check_out_date: str,
+        check_in_time: Optional[str] = None,
+        check_out_time: Optional[str] = None,
     ) -> List[CategoryAvailabilityType]:
-        """Returns live category-level available room counts for the given date range."""
+        """Returns live category-level available room counts for the given date/time window."""
         ctx = get_auth_context(info)
         c_in = require_iso_date(check_in_date, "check_in_date")
         c_out = require_iso_date(check_out_date, "check_out_date")
-        if c_out <= c_in:
-            raise ValueError("Check-out date must be after check-in date.")
+        if c_out < c_in:
+            raise ValueError("Check-out date cannot be before check-in date.")
         async with AsyncSessionLocal() as session:
             rows = await get_category_availability(
                 session,
@@ -511,6 +521,8 @@ class OperationsQuery:
                 outlet_id=ctx.outlet_id,
                 check_in=c_in,
                 check_out=c_out,
+                check_in_time=check_in_time,
+                check_out_time=check_out_time,
             )
             return [CategoryAvailabilityType(**row) for row in rows]
 
@@ -563,13 +575,15 @@ class OperationsQuery:
         category_id: Optional[int] = None,
         exclude_reservation_id: Optional[int] = None,
         is_shared_booking: Optional[bool] = False,
+        check_in_time: Optional[str] = None,
+        check_out_time: Optional[str] = None,
     ) -> List[AvailableRoomType]:
-        """Authoritative per-room availability for the complete stay (check-in inclusive, check-out exclusive)."""
+        """Authoritative per-room availability for the complete stay window (date + time + buffer)."""
         ctx = get_auth_context(info)
         c_in = require_iso_date(check_in_date, "check_in_date")
         c_out = require_iso_date(check_out_date, "check_out_date")
-        if c_out <= c_in:
-            raise ValueError("Check-out date must be after check-in date.")
+        if c_out < c_in:
+            raise ValueError("Check-out date cannot be before check-in date.")
         async with AsyncSessionLocal() as session:
             rows = await get_available_rooms(
                 session,
@@ -580,6 +594,8 @@ class OperationsQuery:
                 category_id,
                 exclude_reservation_id,
                 is_shared_booking=bool(is_shared_booking),
+                check_in_time=check_in_time,
+                check_out_time=check_out_time,
             )
             return [AvailableRoomType(**r) for r in rows]
 

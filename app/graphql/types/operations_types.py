@@ -110,6 +110,10 @@ class ReservationType:
     category_name: str
     check_in_date: str
     check_out_date: str
+    check_in_time: str = "12:00"
+    check_out_time: str = "11:00"
+    is_hourly_booking: bool = False
+    booked_hours: Optional[int] = None
     actual_check_in_time: Optional[str] = None
     actual_check_out_time: Optional[str] = None
     eta: Optional[str] = None
@@ -202,6 +206,7 @@ class OperationsBoardRoomType:
     computed_status: str  # AVAILABLE, RESERVED, OCCUPIED, OOO
     room_status: Optional[str] = None  # Physical room status: AVAILABLE, OCCUPIED, CLEANING, MAINTENANCE
     active_reservation: Optional[ReservationType] = None
+    active_reservations: List[ReservationType] = strawberry.field(default_factory=list)
     is_shared_room: bool = False
     bed_capacity: int = 1
     active_occupancy_count: int = 0
@@ -271,6 +276,7 @@ class CategoryAvailabilityType:
     category_id: int
     category_name: str
     base_price: float
+    hourly_rate: Optional[float] = None
     total_rooms: int
     booked_count: int
     available_count: int
@@ -300,6 +306,8 @@ class CreateReservationInput:
     category_id: int
     check_in_date: str  # YYYY-MM-DD
     check_out_date: str  # YYYY-MM-DD
+    check_in_time: Optional[str] = None  # HH:MM
+    check_out_time: Optional[str] = None  # HH:MM
     room_id: Optional[int] = None
     guest_first_name: str
     guest_last_name: str
@@ -356,6 +364,8 @@ class UpdateReservationInput:
     clear_room: Optional[bool] = False
     check_in_date: Optional[str] = None  # YYYY-MM-DD
     check_out_date: Optional[str] = None  # YYYY-MM-DD
+    check_in_time: Optional[str] = None  # HH:MM
+    check_out_time: Optional[str] = None  # HH:MM
     guest_first_name: Optional[str] = None
     guest_last_name: Optional[str] = None
     guest_phone: Optional[str] = None
@@ -369,6 +379,7 @@ class UpdateReservationInput:
     booking_source: Optional[BookingSourceEnum] = None
     adults_count: Optional[int] = None
     children_count: Optional[int] = None
+    is_shared_booking: Optional[bool] = None
     eta: Optional[str] = None
     rate_per_night: Optional[float] = None
     special_requests: Optional[List[str]] = None

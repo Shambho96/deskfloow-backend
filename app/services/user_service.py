@@ -11,6 +11,7 @@ from app.core.security import (
     hash_phone_blind,
 )
 from app.core.context import UserContext
+from app.core.redis_client import invalidate_user_active_cache
 from app.schemas.user_schemas import (
     UserCreateRequest,
     UserUpdateRequest,
@@ -341,6 +342,7 @@ async def toggle_team_member_status(
 
     target_user.is_active = is_active
     await db.commit()
+    await invalidate_user_active_cache(target_user.id)
 
     action = "activated" if is_active else "deactivated"
     return {
@@ -513,6 +515,7 @@ async def update_team_member(
 
     await db.commit()
     await db.refresh(target_user)
+    await invalidate_user_active_cache(target_user.id)
 
     decrypted_phone = decrypt_phone(target_user.phone_encrypted) if target_user.phone_encrypted else ""
 

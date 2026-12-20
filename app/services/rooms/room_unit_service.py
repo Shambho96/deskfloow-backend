@@ -267,16 +267,49 @@ async def update_room(
     if is_active is not None:
         room.is_active = is_active
 
-    if is_shared_room is not None:
-        room.is_shared_room = bool(is_shared_room)
-        if not room.is_shared_room:
-            room.bed_capacity = 1
-        elif bed_capacity is not None:
-            room.bed_capacity = max(2, int(bed_capacity))
-        elif room.bed_capacity < 2:
-            room.bed_capacity = 3
-    elif bed_capacity is not None and room.is_shared_room:
-        room.bed_capacity = max(2, int(bed_capacity))
+    next_shared = bool(is_shared_room) if is_shared_room is not None else bool(room.is_shared_room)
+    if not next_shared:
+        next_capacity = 1
+    elif bed_capacity is not None:
+        next_capacity = max(2, int(bed_capacity))
+    elif int(room.bed_capacity or 1) < 2:
+        next_capacity = 3
+    else:
+        next_capacity = int(room.bed_capacity)
+
+    if (next_shared != bool(room.is_shared_room) or next_capacity < int(room.bed_capacity or 1)) and (
+        not next_shared or next_capacity < int(room.bed_capacity or 1)
+    ):
+        from app.models.reservation import Reservation
+
+        active_stays = (
+            await db.execute(
+                select(Reservation.check_in_date, Reservation.check_out_date).where(
+                    Reservation.outlet_id == ctx.outlet_id,
+                    Reservation.room_id == room.id,
+                    Reservation.status.in_(("RESERVED", "CHECKED_IN")),
+                )
+            )
+        ).all()
+        if active_stays:
+            check_dates = sorted({ci for ci, _ in active_stays})
+            peak = 0
+            for d in check_dates:
+                cnt = sum(1 for ci, co in active_stays if ci <= d < co)
+                if cnt > peak:
+                    peak = cnt
+            # Also handle same-day overlap when check_out > check_in is guaranteed
+            if peak > next_capacity:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=(
+                        f"Cannot reduce Room {room.room_number} capacity to {next_capacity} bed(s): "
+                        f"{peak} overlapping active reservation(s) exist."
+                    ),
+                )
+
+    room.is_shared_room = next_shared
+    room.bed_capacity = next_capacity
 
     await db.commit()
     await db.refresh(room)

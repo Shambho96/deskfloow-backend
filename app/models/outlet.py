@@ -1,5 +1,6 @@
+from datetime import time
 from sqlalchemy.orm import Mapped, mapped_column, relationship
-from sqlalchemy import String, Boolean, BigInteger, ForeignKey
+from sqlalchemy import String, Boolean, BigInteger, ForeignKey, Integer, Time
 from typing import TYPE_CHECKING
 from app.db.base import Base
 
@@ -21,6 +22,15 @@ class Outlet(Base):
     city: Mapped[str] = mapped_column(String(100), nullable=False)
     phone: Mapped[str] = mapped_column(String(50), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+    # Booking time & housekeeping turnover buffer policy
+    default_check_in_time: Mapped[time] = mapped_column(
+        Time, default=time(12, 0), server_default="12:00:00", nullable=False
+    )
+    default_check_out_time: Mapped[time] = mapped_column(
+        Time, default=time(11, 0), server_default="11:00:00", nullable=False
+    )
+    turnover_buffer_minutes: Mapped[int] = mapped_column(Integer, default=30, server_default="30", nullable=False)
 
     # Relationships
     client: Mapped["Client"] = relationship("Client", back_populates="outlets")

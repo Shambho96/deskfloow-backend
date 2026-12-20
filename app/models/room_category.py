@@ -38,6 +38,7 @@ class RoomCategory(Base):
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     code: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
     base_price: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
+    hourly_rate: Mapped[Optional[Decimal]] = mapped_column(Numeric(10, 2), nullable=True)
     max_adults: Mapped[int] = mapped_column(Integer, default=2, nullable=False)
     max_children: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     amenities: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)

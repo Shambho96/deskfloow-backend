@@ -17,6 +17,7 @@ from app.graphql.types.settings_ops_types import (
     MealPlanRuleGql,
     MealPlansConfigGql,
     MealTypeGql,
+    OutletBookingPolicyGql,
     OutletTaxRuleGql,
     OutletTaxSettingsGql,
     PublicGuestRegistrationGql,
@@ -330,4 +331,17 @@ class SettingsOpsQuery:
                 columns=res["columns"],
                 rows=res["rows"],
                 summary=res["summary"],
+            )
+
+    @strawberry.field
+    async def outlet_booking_policy(self, info: Info) -> OutletBookingPolicyGql:
+        from app.services.operations.reservation_service import get_outlet_booking_policy
+
+        ctx = get_auth_context(info)
+        async with AsyncSessionLocal() as db:
+            ci_t, co_t, buf = await get_outlet_booking_policy(db, int(ctx.outlet_id))
+            return OutletBookingPolicyGql(
+                default_check_in_time=ci_t.strftime("%H:%M"),
+                default_check_out_time=co_t.strftime("%H:%M"),
+                turnover_buffer_minutes=buf,
             )

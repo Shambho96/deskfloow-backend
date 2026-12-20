@@ -128,13 +128,17 @@ async def get_operations_board(
 
     # Index reservations by room_id, prioritizing in-house occupants, and track active occupancy count
     room_res_map: Dict[int, Reservation] = {}
+    room_res_list_map: Dict[int, List[Reservation]] = {}
     room_occ_counts: Dict[int, int] = {}
     for res in active_reservations:
         if res.room_id:
             room_occ_counts[res.room_id] = room_occ_counts.get(res.room_id, 0) + 1
+            room_res_list_map.setdefault(res.room_id, []).append(res)
             existing = room_res_map.get(res.room_id)
             if not existing or (res.status == "CHECKED_IN" and existing.status != "CHECKED_IN"):
                 room_res_map[res.room_id] = res
+    for rid in room_res_list_map:
+        room_res_list_map[rid].sort(key=lambda r: (0 if r.status == "CHECKED_IN" else 1, r.id))
 
     # 4. Compute statistics
     total_rooms = len(rooms)
@@ -173,6 +177,7 @@ async def get_operations_board(
                 "room": rm,
                 "computed_status": computed_status,
                 "active_reservation": active_res,
+                "active_reservations": room_res_list_map.get(rm.id, []),
                 "effective_price": effective_price,
                 "category_name": category_name,
                 "active_occupancy_count": room_occ_counts.get(rm.id, 0),
@@ -802,9 +807,22 @@ async def get_category_availability(
     outlet_id: int,
     check_in: date,
     check_out: date,
+    check_in_time: Optional[str] = None,
+    check_out_time: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
-    """Returns per-category total, booked, and available room counts for [check_in, check_out)."""
+    """Returns per-category total, booked, and available room counts across [check_in_dt, check_out_dt + buffer)."""
     from app.models.room_category import RoomCategory
+    from app.services.operations.reservation_service import (
+        _date_range_overlaps_inclusive,
+        _parse_time_str,
+        get_outlet_booking_policy,
+    )
+
+    def_ci, def_co, buf = await get_outlet_booking_policy(session, outlet_id)
+    req_ci_t = _parse_time_str(check_in_time, def_ci)
+    req_co_t = _parse_time_str(check_out_time, def_co)
+    req_s = datetime.combine(check_in, req_ci_t)
+    req_e = datetime.combine(check_out, req_co_t) + timedelta(minutes=buf)
 
     cats_res = await session.execute(
         select(RoomCategory)
@@ -832,20 +850,24 @@ async def get_category_availability(
                 Reservation.category_id,
                 Reservation.room_id,
                 Reservation.check_in_date,
+                Reservation.check_in_time,
                 Reservation.check_out_date,
+                Reservation.check_out_time,
             ).where(
                 Reservation.client_id == client_id,
                 Reservation.outlet_id == outlet_id,
                 Reservation.status.in_(["RESERVED", "CHECKED_IN"]),
-                not_(
-                    or_(
-                        Reservation.check_out_date <= check_in,
-                        Reservation.check_in_date >= check_out,
-                    )
-                ),
+                _date_range_overlaps_inclusive(check_in, check_out),
             )
         )
     ).all()
+
+    overlapping_res = []
+    for cid, rid, ci_d, ci_t, co_d, co_t in res_rows:
+        s = datetime.combine(ci_d, ci_t or def_ci)
+        e = datetime.combine(co_d, co_t or def_co) + timedelta(minutes=buf)
+        if s < req_e and e > req_s:
+            overlapping_res.append((cid, rid, s, e))
 
     room_cat = {r.id: r.category_id for r in rooms if r.status not in ROOM_BLOCKED_STATUSES}
     unready_room_ids_by_cat: Dict[int, set[int]] = {}
@@ -864,29 +886,37 @@ async def get_category_availability(
     output: List[Dict[str, Any]] = []
     for cat in categories:
         total_rooms = sum(1 for cid in room_cat.values() if cid == cat.id)
-        cat_res = [r for r in res_rows if r.category_id == cat.id]
+        cat_res = [r for r in overlapping_res if r[0] == cat.id]
         cat_blocks = [b for b in blocks if room_cat.get(b[0]) == cat.id]
+        check_points = sorted({req_s} | {max(req_s, min(req_e, r[2])) for r in cat_res})
         max_booked = 0
-        curr = check_in
-        while curr < check_out:
-            active_res = [r for r in cat_res if r.check_in_date <= curr < r.check_out_date]
-            booked_room_ids = {r.room_id for r in active_res if r.room_id is not None}
-            unassigned_count = sum(1 for r in active_res if r.room_id is None)
-            blocked_room_ids = {b[0] for b in cat_blocks if b[1] <= curr and (b[2] is None or curr <= b[2])}
+        for pt in check_points:
+            if pt >= req_e:
+                continue
+            pt_date = pt.date()
+            active_res = [r for r in cat_res if r[2] <= pt < r[3]]
+            booked_room_ids = {r[1] for r in active_res if r[1] is not None}
+            unassigned_count = sum(1 for r in active_res if r[1] is None)
+            blocked_room_ids = {b[0] for b in cat_blocks if b[1] <= pt_date and (b[2] is None or pt_date <= b[2])}
             occupied_ids = booked_room_ids | blocked_room_ids
             extra_unready = 0
-            if starts_now and curr == check_in:
+            if starts_now and pt_date == check_in:
                 extra_unready = len(unready_room_ids_by_cat.get(cat.id, set()) - occupied_ids)
-            booked_tonight = len(occupied_ids) + unassigned_count + extra_unready
-            if booked_tonight > max_booked:
-                max_booked = booked_tonight
-            curr += timedelta(days=1)
+            booked_here = len(occupied_ids) + unassigned_count + extra_unready
+            if booked_here > max_booked:
+                max_booked = booked_here
         avail = max(0, total_rooms - max_booked)
+        hourly_val = (
+            float(cat.hourly_rate)
+            if getattr(cat, "hourly_rate", None) is not None
+            else round(float(cat.base_price) / 12.0, 2)
+        )
         output.append(
             {
                 "category_id": int(cat.id),
                 "category_name": cat.name,
                 "base_price": float(cat.base_price),
+                "hourly_rate": hourly_val,
                 "total_rooms": total_rooms,
                 "booked_count": max_booked,
                 "available_count": avail,
@@ -914,10 +944,22 @@ async def get_available_rooms(
     category_id: Optional[int] = None,
     exclude_reservation_id: Optional[int] = None,
     is_shared_booking: bool = False,
+    check_in_time: Optional[str] = None,
+    check_out_time: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
-    """Authoritative per-room availability for the FULL stay [check_in, check_out) (BUG-02 / BUG-03).
-    Supports private vs shared room capacity. Read-only; mutations re-validate under row locks."""
-    from app.services.operations.reservation_service import _peak_overlap_count
+    """Authoritative per-room availability for [check_in_dt, check_out_dt + buffer).
+    Supports time-slot/half-day turnover and private vs shared room capacity."""
+    from app.services.operations.reservation_service import (
+        _date_range_overlaps_inclusive,
+        _parse_time_str,
+        _peak_overlap_count_dt,
+        _stays_overlap_dt,
+        get_outlet_booking_policy,
+    )
+
+    def_ci, def_co, buf = await get_outlet_booking_policy(session, outlet_id)
+    req_ci_t = _parse_time_str(check_in_time, def_ci)
+    req_co_t = _parse_time_str(check_out_time, def_co)
 
     rooms = (
         (
@@ -942,19 +984,25 @@ async def get_available_rooms(
             Reservation.id,
             Reservation.reservation_code,
             Reservation.check_in_date,
+            Reservation.check_in_time,
             Reservation.check_out_date,
+            Reservation.check_out_time,
             Reservation.is_shared_booking,
         ).where(
             Reservation.outlet_id == outlet_id,
             Reservation.room_id.in_(room_ids),
             Reservation.status.in_(["RESERVED", "CHECKED_IN"]),
-            Reservation.check_in_date < check_out,
-            Reservation.check_out_date > check_in,
+            _date_range_overlaps_inclusive(check_in, check_out),
         )
         if exclude_reservation_id:
             stmt = stmt.where(Reservation.id != exclude_reservation_id)
-        for rid, res_id, code, ci, co, shared in (await session.execute(stmt)).all():
-            room_stays.setdefault(int(rid), []).append((int(res_id), ci, co, bool(shared), code))
+        for rid, res_id, code, ci_d, ci_t, co_d, co_t, shared in (await session.execute(stmt)).all():
+            eff_ci_t = ci_t or def_ci
+            eff_co_t = co_t or def_co
+            if _stays_overlap_dt(ci_d, eff_ci_t, co_d, eff_co_t, check_in, req_ci_t, check_out, req_co_t, buf):
+                room_stays.setdefault(int(rid), []).append(
+                    (int(res_id), ci_d, eff_ci_t, co_d, eff_co_t, bool(shared), code)
+                )
         blocked = (
             (
                 await session.execute(
@@ -986,10 +1034,21 @@ async def get_available_rooms(
     output: List[Dict[str, Any]] = []
     for r in rooms:
         stays = room_stays.get(int(r.id), [])
-        peak = _peak_overlap_count([(s[0], s[1], s[2], s[3]) for s in stays], check_in, check_out) if stays else 0
+        peak = (
+            _peak_overlap_count_dt(
+                [(s[0], s[1], s[2], s[3], s[4], s[5]) for s in stays],
+                check_in,
+                req_ci_t,
+                check_out,
+                req_co_t,
+                buf,
+            )
+            if stays
+            else 0
+        )
         cap = int(r.bed_capacity or 1) if r.is_shared_room else 1
         is_own_room = own_occupied_room_id is not None and int(r.id) == own_occupied_room_id and r.status == "OCCUPIED"
-        has_private_stay = any(not s[3] for s in stays)
+        has_private_stay = any(not s[5] for s in stays)
 
         if r.status in ROOM_BLOCKED_STATUSES or int(r.id) in maintenance_blocked:
             reason, available = (
@@ -1002,12 +1061,17 @@ async def get_available_rooms(
             reason, available = "Available", True
         elif not is_shared_booking:
             first = stays[0]
-            reason, available = f"Booked {first[1].isoformat()} → {first[2].isoformat()} ({first[4]})", False
+            free_after = (datetime.combine(first[3], first[4]) + timedelta(minutes=buf)).strftime("%H:%M")
+            if first[1] == first[3]:
+                reason = f"Booked {first[2].strftime('%H:%M')}→{first[4].strftime('%H:%M')} (free {free_after})"
+            else:
+                reason = f"Booked {first[1].isoformat()} {first[2].strftime('%H:%M')} → {first[3].isoformat()} {first[4].strftime('%H:%M')}"
+            available = False
         elif not r.is_shared_room or cap <= 1:
             first = stays[0]
-            reason, available = f"Private room booked ({first[4]})", False
+            reason, available = f"Private room booked ({first[6]})", False
         elif has_private_stay:
-            reason, available = "Locked as Private for these dates", False
+            reason, available = "Locked as Private for this time", False
         elif peak >= cap:
             reason, available = f"Shared room full ({peak}/{cap})", False
         else:
