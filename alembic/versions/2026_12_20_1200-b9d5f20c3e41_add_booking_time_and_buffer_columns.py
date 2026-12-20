@@ -52,9 +52,21 @@ def upgrade() -> None:
         "reservations",
         sa.Column("booked_hours", sa.Integer(), nullable=True),
     )
+    op.drop_constraint("chk_reservation_dates", "reservations", type_="check")
+    op.create_check_constraint(
+        "chk_reservation_dates",
+        "reservations",
+        "check_out_date >= check_in_date",
+    )
 
 
 def downgrade() -> None:
+    op.drop_constraint("chk_reservation_dates", "reservations", type_="check")
+    op.create_check_constraint(
+        "chk_reservation_dates",
+        "reservations",
+        "check_out_date > check_in_date",
+    )
     op.drop_column("reservations", "booked_hours")
     op.drop_column("reservations", "is_hourly_booking")
     op.drop_column("reservations", "check_out_time")

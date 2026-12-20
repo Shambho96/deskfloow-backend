@@ -126,7 +126,7 @@ class Reservation(Base):
     __table_args__ = (
         UniqueConstraint("outlet_id", "reservation_code", name="uq_reservation_code_outlet"),
         UniqueConstraint("outlet_id", "idempotency_key", name="uq_reservation_idempotency"),
-        CheckConstraint("check_out_date > check_in_date", name="chk_reservation_dates"),
+        CheckConstraint("check_out_date >= check_in_date", name="chk_reservation_dates"),
         CheckConstraint("adults_count >= 1 AND children_count >= 0", name="chk_reservation_guest_counts"),
         CheckConstraint(
             "status IN ('RESERVED','CHECKED_IN','CHECKED_OUT','CANCELLED','NO_SHOW')", name="chk_reservation_status"

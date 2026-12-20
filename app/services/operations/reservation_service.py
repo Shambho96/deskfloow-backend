@@ -304,11 +304,14 @@ async def validate_room_availability(
         for r in raw_rows
         if _stays_overlap_dt(r[1], r[2] or def_ci, r[3], r[4] or def_co, check_in, req_ci_t, check_out, req_co_t, buf)
     ]
+    if is_shared_booking and (not room.is_shared_room or int(room.bed_capacity or 1) <= 1):
+        raise BookingError(
+            f"Room #{room.room_number} is a private room and does not support shared bed bookings.",
+            "SHARED_NOT_SUPPORTED",
+        )
     if not overlapping:
         return True
     if not is_shared_booking:
-        return False
-    if not room.is_shared_room or int(room.bed_capacity or 1) <= 1:
         return False
     if any(not shared for _, _, _, _, _, shared in overlapping):
         return False
