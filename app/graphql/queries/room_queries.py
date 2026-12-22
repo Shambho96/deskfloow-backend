@@ -63,6 +63,7 @@ def map_category(c_dict) -> RoomCategoryType:
         name=c.name,
         code=c.code,
         base_price=float(c.base_price),
+        hourly_rate=float(c.hourly_rate) if c.hourly_rate is not None else None,
         max_adults=c.max_adults,
         max_children=c.max_children,
         base_adults=int(getattr(c, "base_adults", 2) or 2),

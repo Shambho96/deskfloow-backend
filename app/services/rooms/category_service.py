@@ -22,6 +22,7 @@ async def create_room_category(
     extra_adult_charge: float = 0.0,
     extra_child_charge: float = 0.0,
     amenities: Optional[List[str]] = None,
+    hourly_rate: Optional[float] = None,
 ) -> RoomCategory:
     ensure_authorized(ctx)
 
@@ -46,6 +47,11 @@ async def create_room_category(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Base price cannot be negative.",
         )
+    if hourly_rate is not None and hourly_rate < 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Hourly rate cannot be negative.",
+        )
 
     new_cat = RoomCategory(
         client_id=ctx.client_id,
@@ -53,6 +59,7 @@ async def create_room_category(
         name=clean_name,
         code=code.strip().upper() if code else None,
         base_price=Decimal(str(base_price)),
+        hourly_rate=Decimal(str(hourly_rate)) if hourly_rate is not None else None,
         max_adults=max_adults,
         max_children=max_children,
         base_adults=base_adults,
@@ -83,6 +90,7 @@ async def update_room_category(
     extra_child_charge: Optional[float] = None,
     amenities: Optional[List[str]] = None,
     is_active: Optional[bool] = None,
+    hourly_rate: Optional[float] = None,
 ) -> RoomCategory:
     ensure_authorized(ctx)
 
@@ -120,6 +128,13 @@ async def update_room_category(
                 detail="Base price cannot be negative.",
             )
         cat.base_price = Decimal(str(base_price))
+    if hourly_rate is not None:
+        if hourly_rate < 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Hourly rate cannot be negative.",
+            )
+        cat.hourly_rate = Decimal(str(hourly_rate))
     if max_adults is not None:
         cat.max_adults = max_adults
     if max_children is not None:

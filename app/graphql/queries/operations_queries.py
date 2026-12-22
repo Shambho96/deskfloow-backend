@@ -276,6 +276,8 @@ class OperationsQuery:
                     is_shared_room=bool(getattr(r["room"], "is_shared_room", False)),
                     bed_capacity=int(getattr(r["room"], "bed_capacity", 1) or 1),
                     active_occupancy_count=int(r.get("active_occupancy_count", 0)),
+                    floor_number=r["room"].floor.floor_number if r["room"].floor else None,
+                    floor_name=r["room"].floor.name if r["room"].floor else None,
                 )
                 for r in raw["rooms_data"]
             ]
@@ -323,6 +325,8 @@ class OperationsQuery:
                     id=int(rm.id),
                     room_number=rm.room_number,
                     floor_id=int(rm.floor_id),
+                    floor_number=rm.floor.floor_number if rm.floor else None,
+                    floor_name=rm.floor.name if rm.floor else None,
                     building_id=int(rm.floor.building_id) if rm.floor and rm.floor.building_id else None,
                     category_name=rm.category.name if rm.category else "Standard",
                     effective_price=float(rm.custom_price)

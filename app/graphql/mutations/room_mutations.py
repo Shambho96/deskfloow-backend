@@ -233,6 +233,7 @@ class RoomMutation:
                 extra_adult_charge=input.extra_adult_charge,
                 extra_child_charge=input.extra_child_charge,
                 amenities=input.amenities,
+                hourly_rate=input.hourly_rate,
             )
             amenities_list = [a.strip() for a in c.amenities.split(",") if a.strip()] if c.amenities else []
             return RoomCategoryType(
@@ -240,6 +241,7 @@ class RoomMutation:
                 name=c.name,
                 code=c.code,
                 base_price=float(c.base_price),
+                hourly_rate=float(c.hourly_rate) if c.hourly_rate is not None else None,
                 max_adults=c.max_adults,
                 max_children=c.max_children,
                 base_adults=int(getattr(c, "base_adults", 2) or 2),
@@ -270,6 +272,7 @@ class RoomMutation:
                 extra_child_charge=input.extra_child_charge,
                 amenities=input.amenities,
                 is_active=input.is_active,
+                hourly_rate=input.hourly_rate,
             )
             amenities_list = [a.strip() for a in c.amenities.split(",") if a.strip()] if c.amenities else []
             return RoomCategoryType(
@@ -277,6 +280,7 @@ class RoomMutation:
                 name=c.name,
                 code=c.code,
                 base_price=float(c.base_price),
+                hourly_rate=float(c.hourly_rate) if c.hourly_rate is not None else None,
                 max_adults=c.max_adults,
                 max_children=c.max_children,
                 amenities=amenities_list,
