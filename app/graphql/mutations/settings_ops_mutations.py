@@ -361,7 +361,15 @@ class SettingsOpsMutation:
         default_check_in_time: str,
         default_check_out_time: str,
         turnover_buffer_minutes: int,
+        early_checkin_grace_mins: Optional[int] = None,
+        early_checkin_fee: Optional[float] = None,
+        late_checkout_grace_mins: Optional[int] = None,
+        late_checkout_fee: Optional[float] = None,
+        free_cancel_hours_before: Optional[int] = None,
+        cancel_penalty_type: Optional[str] = None,
+        cancel_penalty_value: Optional[float] = None,
     ) -> OutletBookingPolicyGql:
+        from decimal import Decimal
         from app.models.outlet import Outlet
         from app.services.operations.reservation_service import _parse_time_str
 
@@ -378,7 +386,22 @@ class SettingsOpsMutation:
             outlet.default_check_in_time = ci_t
             outlet.default_check_out_time = co_t
             outlet.turnover_buffer_minutes = buf
+            if early_checkin_grace_mins is not None:
+                outlet.early_checkin_grace_mins = max(0, int(early_checkin_grace_mins))
+            if early_checkin_fee is not None:
+                outlet.early_checkin_fee = Decimal(str(max(0.0, early_checkin_fee)))
+            if late_checkout_grace_mins is not None:
+                outlet.late_checkout_grace_mins = max(0, int(late_checkout_grace_mins))
+            if late_checkout_fee is not None:
+                outlet.late_checkout_fee = Decimal(str(max(0.0, late_checkout_fee)))
+            if free_cancel_hours_before is not None:
+                outlet.free_cancel_hours_before = max(0, int(free_cancel_hours_before))
+            if cancel_penalty_type is not None:
+                outlet.cancel_penalty_type = cancel_penalty_type.upper()
+            if cancel_penalty_value is not None:
+                outlet.cancel_penalty_value = Decimal(str(max(0.0, cancel_penalty_value)))
             await db.commit()
+            await db.refresh(outlet)
         from app.core.redis_client import cache_delete
 
         await cache_delete(f"outlet:{int(ctx.outlet_id)}:booking_policy")
@@ -386,4 +409,11 @@ class SettingsOpsMutation:
             default_check_in_time=ci_t.strftime("%H:%M"),
             default_check_out_time=co_t.strftime("%H:%M"),
             turnover_buffer_minutes=buf,
+            early_checkin_grace_mins=int(outlet.early_checkin_grace_mins),
+            early_checkin_fee=float(outlet.early_checkin_fee),
+            late_checkout_grace_mins=int(outlet.late_checkout_grace_mins),
+            late_checkout_fee=float(outlet.late_checkout_fee),
+            free_cancel_hours_before=int(outlet.free_cancel_hours_before),
+            cancel_penalty_type=str(outlet.cancel_penalty_type),
+            cancel_penalty_value=float(outlet.cancel_penalty_value),
         )

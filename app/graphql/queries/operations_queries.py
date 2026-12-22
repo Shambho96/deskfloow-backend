@@ -33,6 +33,12 @@ from app.graphql.types.operations_types import (
     OperationsTapeChartPayload,
     HousekeepingBoardPayload,
     HousekeepingTaskType,
+    MaintenanceTicketType,
+    ReservationGuestType,
+    CategoryRateOverrideType,
+    NightAuditRecordType,
+    NightAuditPreviewType,
+    GroupBookingType,
     GuestFolioType,
     FolioLineItemType,
     FolioPaymentType,
@@ -146,6 +152,12 @@ def map_reservation(res, room_number_override: object = _UNSET) -> ReservationTy
         meal_plan_id=int(res.meal_plan_id) if getattr(res, "meal_plan_id", None) else None,
         meal_charges_total=float(getattr(res, "meal_charges_total", 0) or 0),
         is_shared_booking=bool(getattr(res, "is_shared_booking", False)),
+        ota_booking_ref=getattr(res, "ota_booking_ref", None),
+        ota_commission_pct=(
+            float(res.ota_commission_pct) if getattr(res, "ota_commission_pct", None) is not None else None
+        ),
+        is_prepaid_by_ota=bool(getattr(res, "is_prepaid_by_ota", False)),
+        guest_name_snapshot=getattr(res, "guest_name_snapshot", None),
     )
 
 
@@ -188,6 +200,10 @@ def map_folio(folio) -> GuestFolioType:
         balance_due=float(folio.balance_due),
         refund_due=float(refund_due(folio)),
         discount_amount=float(folio.discount_amount or 0),
+        discount_reason=getattr(folio, "discount_reason", None),
+        folio_type=getattr(folio, "folio_type", "PERSONAL") or "PERSONAL",
+        company_name=getattr(folio, "company_name", None),
+        company_gstin=getattr(folio, "company_gstin", None),
         line_items=items,
         payments=payments,
     )
@@ -660,3 +676,192 @@ class OperationsQuery:
                 )
                 for log, name in rows
             ]
+
+    @strawberry.field
+    async def maintenance_tickets(
+        self,
+        info: Info,
+        status: Optional[str] = None,
+        room_id: Optional[int] = None,
+    ) -> List[MaintenanceTicketType]:
+        from app.services.operations.maintenance_service import list_maintenance_tickets
+
+        ctx = get_auth_context(info)
+        async with AsyncSessionLocal() as session:
+            tickets = await list_maintenance_tickets(session, ctx.client_id, ctx.outlet_id, status, room_id)
+            return [
+                MaintenanceTicketType(
+                    id=int(t.id),
+                    room_id=int(t.room_id),
+                    room_number=t.room.room_number if t.room else str(t.room_id),
+                    issue_title=t.issue_title,
+                    description=t.description,
+                    severity=t.severity,
+                    status=t.status,
+                    is_room_ooo=bool(t.is_room_ooo),
+                    blocked_from_date=t.blocked_from_date.isoformat() if t.blocked_from_date else None,
+                    blocked_to_date=t.blocked_to_date.isoformat() if t.blocked_to_date else None,
+                )
+                for t in tickets
+            ]
+
+    @strawberry.field
+    async def waitlist_matches(
+        self,
+        info: Info,
+        category_id: int,
+        check_in_date: str,
+        check_out_date: str,
+    ) -> List[ReservationType]:
+        from app.services.operations.pms_extensions_service import find_waitlist_matches
+
+        ctx = get_auth_context(info)
+        ci = date.fromisoformat(check_in_date)
+        co = date.fromisoformat(check_out_date)
+        async with AsyncSessionLocal() as session:
+            rows = await find_waitlist_matches(session, ctx.client_id, ctx.outlet_id, category_id, ci, co)
+            return [map_reservation(r) for r in rows]
+
+    @strawberry.field
+    async def reservation_guests(self, info: Info, reservation_id: int) -> List[ReservationGuestType]:
+        from app.services.operations.pms_extensions_service import list_reservation_guests
+
+        ctx = get_auth_context(info)
+        async with AsyncSessionLocal() as session:
+            rows = await list_reservation_guests(session, ctx.client_id, ctx.outlet_id, reservation_id)
+            return [
+                ReservationGuestType(
+                    id=int(g.id),
+                    reservation_id=int(g.reservation_id),
+                    full_name=g.full_name,
+                    phone=g.phone,
+                    is_primary=bool(g.is_primary),
+                    id_type=g.id_type,
+                    id_number=g.id_number,
+                    nationality=g.nationality,
+                    passport_number=g.passport_number,
+                    visa_number=g.visa_number,
+                )
+                for g in rows
+            ]
+
+    @strawberry.field
+    async def category_rate_overrides(
+        self,
+        info: Info,
+        from_date: str,
+        to_date: str,
+        category_id: Optional[int] = None,
+    ) -> List[CategoryRateOverrideType]:
+        from app.services.operations.pms_extensions_service import list_category_rate_overrides
+
+        ctx = get_auth_context(info)
+        async with AsyncSessionLocal() as session:
+            rows = await list_category_rate_overrides(
+                session,
+                ctx.client_id,
+                ctx.outlet_id,
+                date.fromisoformat(from_date),
+                date.fromisoformat(to_date),
+                category_id,
+            )
+            return [
+                CategoryRateOverrideType(
+                    id=int(r.id),
+                    category_id=int(r.category_id),
+                    rate_date=r.rate_date.isoformat(),
+                    rate=float(r.rate),
+                )
+                for r in rows
+            ]
+
+    @strawberry.field
+    async def night_audit_preview(self, info: Info, audit_date: str) -> NightAuditPreviewType:
+        from app.services.operations.pms_extensions_service import preview_night_audit
+
+        ctx = get_auth_context(info)
+        async with AsyncSessionLocal() as session:
+            data = await preview_night_audit(session, ctx.client_id, ctx.outlet_id, date.fromisoformat(audit_date))
+            return NightAuditPreviewType(
+                audit_date=data["audit_date"],
+                is_closed=data["is_closed"],
+                total_rooms=data["total_rooms"],
+                occupied_rooms=data["occupied_rooms"],
+                occupancy_pct=data["occupancy_pct"],
+                room_revenue=data["room_revenue"],
+                adr=data["adr"],
+                revpar=data["revpar"],
+                open_pos_count=data["open_pos_count"],
+                no_show_candidates=[map_reservation(r) for r in data["no_show_candidates"]],
+                overstays=[map_reservation(r) for r in data["overstays"]],
+            )
+
+    @strawberry.field
+    async def night_audit_history(self, info: Info, limit: int = 30) -> List[NightAuditRecordType]:
+        from app.services.operations.pms_extensions_service import list_night_audits
+
+        ctx = get_auth_context(info)
+        async with AsyncSessionLocal() as session:
+            rows = await list_night_audits(session, ctx.client_id, ctx.outlet_id, limit)
+            return [
+                NightAuditRecordType(
+                    id=int(a.id),
+                    audit_date=a.audit_date.isoformat(),
+                    status=a.status,
+                    occupied_rooms=int(a.occupied_rooms),
+                    total_rooms=int(a.total_rooms),
+                    occupancy_pct=float(a.occupancy_pct),
+                    room_revenue=float(a.room_revenue),
+                    adr=float(a.adr),
+                    revpar=float(a.revpar),
+                    no_shows_marked=int(a.no_shows_marked),
+                    overstays_extended=int(a.overstays_extended),
+                    notes=a.notes,
+                )
+                for a in rows
+            ]
+
+    @strawberry.field
+    async def group_bookings(self, info: Info) -> List[GroupBookingType]:
+        from app.services.operations.pms_extensions_service import list_group_bookings
+
+        ctx = get_auth_context(info)
+        async with AsyncSessionLocal() as session:
+            rows = await list_group_bookings(session, ctx.client_id, ctx.outlet_id)
+            return [
+                GroupBookingType(
+                    id=int(r["group"].id),
+                    group_code=r["group"].group_code,
+                    group_name=r["group"].group_name,
+                    status=r["group"].status,
+                    notes=r["group"].notes,
+                    room_count=r["room_count"],
+                    grand_total=r["grand_total"],
+                    paid_amount=r["paid_amount"],
+                    balance_due=r["balance_due"],
+                    reservations=[map_reservation(res) for res in r["reservations"]],
+                )
+                for r in rows
+            ]
+
+    @strawberry.field
+    async def check_duplicate_bookings(
+        self,
+        info: Info,
+        phone: str,
+        check_in_date: str,
+        check_out_date: str,
+    ) -> List[ReservationType]:
+        from app.services.operations.pms_extensions_service import check_duplicate_bookings as svc_dups
+
+        ctx = get_auth_context(info)
+        async with AsyncSessionLocal() as session:
+            rows = await svc_dups(
+                session,
+                ctx.client_id,
+                ctx.outlet_id,
+                phone,
+                date.fromisoformat(check_in_date),
+                date.fromisoformat(check_out_date),
+            )
+            return [map_reservation(r) for r in rows]

@@ -41,6 +41,14 @@ class RoomCategory(Base):
     hourly_rate: Mapped[Optional[Decimal]] = mapped_column(Numeric(10, 2), nullable=True)
     max_adults: Mapped[int] = mapped_column(Integer, default=2, nullable=False)
     max_children: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    base_adults: Mapped[int] = mapped_column(Integer, default=2, server_default="2", nullable=False)
+    max_extra_beds: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    extra_adult_charge: Mapped[Decimal] = mapped_column(
+        Numeric(10, 2), default=Decimal("0.00"), server_default="0.00", nullable=False
+    )
+    extra_child_charge: Mapped[Decimal] = mapped_column(
+        Numeric(10, 2), default=Decimal("0.00"), server_default="0.00", nullable=False
+    )
     amenities: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 

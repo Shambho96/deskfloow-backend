@@ -34,6 +34,7 @@ async def mark_room_for_cleaning(
     room_id: int,
     user_id: Optional[int],
     reason: Optional[str] = None,
+    task_type: str = "DEPARTURE_CLEAN",
 ) -> HousekeepingTask:
     """Reverts a vacant/ready room back to CLEANING status and dispatches a housekeeping task.
     Strictly blocked while a guest is still CHECKED_IN or if the room is under maintenance."""
@@ -57,15 +58,20 @@ async def mark_room_for_cleaning(
         raise BookingError(
             f"Room #{room.room_number} is currently under maintenance ({room.status}).", "ROOM_MAINTENANCE"
         )
-    if room.status == "OCCUPIED" or await _room_has_checked_in_guest(session, outlet_id, room.id):
+    t_type = (task_type or "DEPARTURE_CLEAN").upper()
+    is_stayover = t_type in ("STAYOVER_CLEAN", "TURNDOWN", "DND")
+    if not is_stayover and (room.status == "OCCUPIED" or await _room_has_checked_in_guest(session, outlet_id, room.id)):
         raise BookingError(
             f"Room #{room.room_number} has a checked-in guest. Check out the guest first before sending the room for cleaning.",
             "ROOM_OCCUPIED",
         )
 
     prev_status = room.status
-    room.status = "CLEANING"
-    clean_reason = (reason or "").strip() or "Reverted to cleaning process from Room Board"
+    if not is_stayover:
+        room.status = "CLEANING"
+    clean_reason = (reason or "").strip() or (
+        "Daily stay-over cleaning" if is_stayover else "Reverted to cleaning process from Room Board"
+    )
 
     existing = (
         (
@@ -94,7 +100,7 @@ async def mark_room_for_cleaning(
             client_id=client_id,
             outlet_id=outlet_id,
             room_id=room.id,
-            task_type="TURNOVER_CLEAN",
+            task_type=t_type,
             priority="HIGH",
             status="PENDING",
             room_status_before="DIRTY",
@@ -144,11 +150,12 @@ async def update_housekeeping_task(
     if not task or task.client_id != client_id or task.outlet_id != outlet_id:
         raise BookingError("Task not found.", "TASK_NOT_FOUND")
 
-    if task.room_id and await _room_has_checked_in_guest(session, outlet_id, task.room_id):
-        raise BookingError(
-            "Guest is still checked in. Room cannot be cleaned until the guest checks out.",
-            "ROOM_OCCUPIED",
-        )
+    if task.room_id and task.task_type not in ("STAYOVER_CLEAN", "TURNDOWN", "DND"):
+        if await _room_has_checked_in_guest(session, outlet_id, task.room_id):
+            raise BookingError(
+                "Guest is still checked in. Room cannot be cleaned until the guest checks out.",
+                "ROOM_OCCUPIED",
+            )
 
     task.status = status
     if notes is not None:
@@ -186,7 +193,7 @@ async def update_housekeeping_task(
                     .scalars()
                     .first()
                 )
-                if room and room.status == "CLEANING":
+                if room and room.status == "CLEANING" and task.task_type not in ("STAYOVER_CLEAN", "TURNDOWN", "DND"):
                     room.status = "AVAILABLE"
 
     await session.commit()

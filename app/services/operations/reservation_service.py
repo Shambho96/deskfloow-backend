@@ -17,6 +17,7 @@ from app.models.reservation import Reservation
 from app.models.folio import GuestFolio, FolioLineItem, FolioPayment
 from app.models.housekeeping import HousekeepingTask, MaintenanceTicket
 from app.models.audit_log import OperationalAuditLog
+from app.models.pms_extensions import CategoryRateOverride, ReservationNightlyRate
 from app.services.idempotency_service import check_or_lock_idempotency, finalize_idempotency
 from app.services.tax_service import compute_room_charges_for_outlet, resolve_gst_rate
 from app.services.operations.common import (
@@ -25,6 +26,7 @@ from app.services.operations.common import (
     ROOM_BLOCKED_STATUSES,
     ROOM_NOT_READY_STATUSES,
     TERMINAL_STATUSES,
+    VALID_BOOKING_SOURCES,
     ZERO,
     BookingError,
     business_today,
@@ -37,7 +39,6 @@ from app.services.operations.common import (
     validate_guest_phone,
 )
 
-VALID_BOOKING_SOURCES = ("WALKIN", "DIRECT", "WHATSAPP", "WEBSITE", "OTHER")
 VALID_PAYMENT_METHODS = ("CASH", "UPI_QR", "CREDIT_CARD", "DEBIT_CARD", "BANK_TRANSFER")
 CANCELLATION_ROLES = ("OWNER", "MANAGER")
 
@@ -860,46 +861,21 @@ async def create_reservation(
     is_shared_booking = bool(data.get("is_shared_booking"))
 
     # Lock order: category -> room
-    await validate_category_availability(
-        session,
-        outlet_id,
-        category_id,
-        check_in,
-        check_out,
-        is_shared_booking=is_shared_booking,
-        check_in_time=check_in_t,
-        check_out_time=check_out_t,
-    )
+    is_waitlisted = bool(data.get("is_waitlisted", False))
+    instant = bool(data.get("instant_check_in"))
+    if is_waitlisted and instant:
+        raise BookingError("Waitlisted bookings cannot be checked in immediately.", "INVALID_STATUS")
+
     category = await session.get(RoomCategory, category_id)
     adults = int(data.get("adults_count") if data.get("adults_count") is not None else 1)
     children = int(data.get("children_count") if data.get("children_count") is not None else 0)
     _validate_occupancy(category, adults, children)
 
-    instant = bool(data.get("instant_check_in"))
     room: Optional[Room] = None
-    room_id = data.get("room_id")
-    if room_id:
-        if not await validate_room_availability(
-            session,
-            outlet_id,
-            int(room_id),
-            check_in,
-            check_out,
-            is_shared_booking=is_shared_booking,
-            check_in_time=check_in_t,
-            check_out_time=check_out_t,
-        ):
-            raise BookingError(
-                f"Room is full or booked during {check_in} {check_in_t.strftime('%H:%M')} → {check_out} {check_out_t.strftime('%H:%M')}.",
-                "ROOM_UNAVAILABLE",
-            )
-        room = await session.get(Room, int(room_id))
-        if room.category_id and room.category_id != category_id:
-            raise BookingError("Selected room does not belong to the selected room category.", "ROOM_CATEGORY_MISMATCH")
-        if instant or check_in <= business_today():
-            _assert_room_ready(room, allow_shared_occupied=is_shared_booking)
-    elif instant:
-        room = await _pick_ready_room(
+    room_id = None if is_waitlisted else data.get("room_id")
+
+    if not is_waitlisted:
+        await validate_category_availability(
             session,
             outlet_id,
             category_id,
@@ -909,19 +885,86 @@ async def create_reservation(
             check_in_time=check_in_t,
             check_out_time=check_out_t,
         )
-        if room is None:
-            raise BookingError(f"No clean, available {category.name} room is ready for check-in.", "NO_READY_ROOM")
+        if room_id:
+            if not await validate_room_availability(
+                session,
+                outlet_id,
+                int(room_id),
+                check_in,
+                check_out,
+                is_shared_booking=is_shared_booking,
+                check_in_time=check_in_t,
+                check_out_time=check_out_t,
+            ):
+                raise BookingError(
+                    f"Room is full or booked during {check_in} {check_in_t.strftime('%H:%M')} → {check_out} {check_out_t.strftime('%H:%M')}.",
+                    "ROOM_UNAVAILABLE",
+                )
+            room = await session.get(Room, int(room_id))
+            if room.category_id and room.category_id != category_id:
+                raise BookingError(
+                    "Selected room does not belong to the selected room category.", "ROOM_CATEGORY_MISMATCH"
+                )
+            if instant or check_in <= business_today():
+                _assert_room_ready(room, allow_shared_occupied=is_shared_booking)
+        elif instant:
+            room = await _pick_ready_room(
+                session,
+                outlet_id,
+                category_id,
+                check_in,
+                check_out,
+                is_shared_booking=is_shared_booking,
+                check_in_time=check_in_t,
+                check_out_time=check_out_t,
+            )
+            if room is None:
+                raise BookingError(f"No clean, available {category.name} room is ready for check-in.", "NO_READY_ROOM")
 
     guest = await _get_or_create_guest(session, client_id, outlet_id, phone, data)
     blacklist_overridden = _enforce_blacklist(guest, actor_role, data.get("blacklist_override_reason"))
 
     raw_rate = data.get("rate_per_night")
+    nightly_breakdown: List[Tuple[date, Decimal]] = []
     if raw_rate is not None:
         rate = money(raw_rate)
     elif is_hourly:
         rate = _default_hourly_rate(room, category)
     else:
-        rate = default_rate(room, category)
+        base_rate = default_rate(room, category)
+        base_adults = int(getattr(category, "base_adults", 2) or 2)
+        extra_adults = max(0, adults - base_adults)
+        extra_adult_fee = money(getattr(category, "extra_adult_charge", ZERO) or ZERO)
+        extra_child_fee = money(getattr(category, "extra_child_charge", ZERO) or ZERO)
+        extra_pax_fee = money((extra_adults * extra_adult_fee) + (children * extra_child_fee))
+
+        # Dynamic Rate Calendar (MISSING-03): check per-night overrides for [check_in, check_out)
+        override_rows = (
+            (
+                await session.execute(
+                    select(CategoryRateOverride).where(
+                        CategoryRateOverride.outlet_id == outlet_id,
+                        CategoryRateOverride.category_id == category_id,
+                        CategoryRateOverride.rate_date >= check_in,
+                        CategoryRateOverride.rate_date < check_out,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        override_map = {ov.rate_date: money(ov.rate) for ov in override_rows}
+        if override_map and billable_units > 0:
+            total_nightly = ZERO
+            for offset in range(billable_units):
+                stay_day = check_in + timedelta(days=offset)
+                day_base = override_map.get(stay_day, base_rate)
+                day_rate = money(day_base + extra_pax_fee)
+                nightly_breakdown.append((stay_day, day_rate))
+                total_nightly = money(total_nightly + day_rate)
+            rate = money(total_nightly / billable_units)
+        else:
+            rate = money(base_rate + extra_pax_fee)
     if rate < ZERO:
         raise BookingError("Room rate cannot be negative.", "INVALID_RATE")
     total, tax_rate, tax, grand = await compute_room_charges_for_outlet(session, outlet_id, rate, billable_units)
@@ -952,11 +995,16 @@ async def create_reservation(
     advance = money(data.get("advance_payment") or 0)
     if advance < ZERO:
         raise BookingError("Advance payment cannot be negative.", "INVALID_AMOUNT")
+    if is_waitlisted and advance > ZERO:
+        raise BookingError("Advance payments cannot be collected on waitlisted bookings.", "INVALID_AMOUNT")
     if advance > combined_grand:
         raise BookingError(
             f"Advance payment (₹{advance}) cannot exceed the booking total (₹{combined_grand}).", "OVERPAYMENT"
         )
 
+    guest_snapshot = (
+        f"{(data.get('guest_first_name') or '').strip()} {(data.get('guest_last_name') or '').strip()}".strip()
+    )
     res = Reservation(
         reservation_code=await generate_unique_code(
             session, Reservation.reservation_code, Reservation.outlet_id, outlet_id, "RES"
@@ -973,7 +1021,7 @@ async def create_reservation(
         is_hourly_booking=is_hourly,
         booked_hours=billable_units if is_hourly else None,
         eta=(data.get("eta") or "").strip() or None,
-        status="RESERVED",
+        status="WAITLISTED" if is_waitlisted else "RESERVED",
         booking_source=booking_source,
         purpose_of_visit=(data.get("purpose_of_visit") or "").strip().upper() or None,
         adults_count=adults,
@@ -991,6 +1039,11 @@ async def create_reservation(
         meal_plan_id=int(meal_plan_id) if meal_plan_id else None,
         meal_charges_total=meal_grand,
         is_shared_booking=is_shared_booking,
+        group_id=data.get("group_id"),
+        ota_booking_ref=(data.get("ota_booking_ref") or "").strip() or None,
+        ota_commission_pct=money(data["ota_commission_pct"]) if data.get("ota_commission_pct") is not None else None,
+        is_prepaid_by_ota=bool(data.get("is_prepaid_by_ota", False)),
+        guest_name_snapshot=guest_snapshot or None,
     )
     session.add(res)
     await session.flush()
@@ -1047,6 +1100,17 @@ async def create_reservation(
                 total_amount=m_item["total_amount"],
                 posted_by_user_id=user_id,
                 posted_at=utc_now(),
+            )
+        )
+
+    for stay_day, day_rate in nightly_breakdown:
+        session.add(
+            ReservationNightlyRate(
+                client_id=client_id,
+                outlet_id=outlet_id,
+                reservation_id=res.id,
+                stay_date=stay_day,
+                rate=day_rate,
             )
         )
 
@@ -1214,6 +1278,53 @@ async def check_in_guest(
     res.status = "CHECKED_IN"
     res.actual_check_in_time = utc_now()
     room.status = "OCCUPIED"
+
+    # Early Check-In Fee (MISSING-04)
+    outlet_obj = (await session.execute(select(Outlet).where(Outlet.id == outlet_id))).scalar_one_or_none()
+    if outlet_obj and money(getattr(outlet_obj, "early_checkin_fee", ZERO) or ZERO) > ZERO:
+        local_dt = res.actual_check_in_time.astimezone(timezone(timedelta(hours=5, minutes=30)))
+        if local_dt.date() == res.check_in_date:
+            std_ci = datetime.combine(res.check_in_date, outlet_obj.default_check_in_time or time(12, 0))
+            grace = int(getattr(outlet_obj, "early_checkin_grace_mins", 60) or 60)
+            if local_dt.replace(tzinfo=None) < (std_ci - timedelta(minutes=grace)):
+                early_fee = money(outlet_obj.early_checkin_fee)
+                _, gst_r, early_tax, early_grand = await compute_room_charges_for_outlet(
+                    session, outlet_id, early_fee, 1
+                )
+                folio_ci = (
+                    (
+                        await session.execute(
+                            select(GuestFolio)
+                            .options(selectinload(GuestFolio.line_items), selectinload(GuestFolio.payments))
+                            .where(GuestFolio.reservation_id == res.id)
+                        )
+                    )
+                    .scalars()
+                    .first()
+                )
+                if folio_ci:
+                    session.add(
+                        FolioLineItem(
+                            client_id=client_id,
+                            outlet_id=outlet_id,
+                            folio_id=folio_ci.id,
+                            charge_category="EARLY_CHECKIN",
+                            description=f"Early Check-In Fee (before {std_ci.strftime('%H:%M')})",
+                            unit_price=early_fee,
+                            quantity=1,
+                            tax_rate=gst_r,
+                            tax_amount=early_tax,
+                            total_amount=early_grand,
+                            posted_by_user_id=user_id,
+                            posted_at=utc_now(),
+                        )
+                    )
+                    folio_ci.subtotal = money(folio_ci.subtotal + early_fee)
+                    folio_ci.tax_total = money(folio_ci.tax_total + early_tax)
+                    folio_ci.grand_total = money(folio_ci.grand_total + early_grand)
+                    folio_ci.balance_due = max(ZERO, money(folio_ci.grand_total - folio_ci.paid_amount))
+                    res.grand_total = folio_ci.grand_total
+                    _refresh_folio_status(folio_ci, user_id)
     # Ensure occupied room never appears in Housekeeping cleaning queue until guest checks out
     await session.execute(
         delete(HousekeepingTask).where(
@@ -1292,6 +1403,39 @@ async def check_out_guest(
     res.actual_check_out_time = now
     res.registration_token_expires_at = now
     res.pos_order_token = None
+
+    # Late Check-Out Fee (MISSING-04)
+    outlet_co = (await session.execute(select(Outlet).where(Outlet.id == outlet_id))).scalar_one_or_none()
+    if folio and outlet_co and money(getattr(outlet_co, "late_checkout_fee", ZERO) or ZERO) > ZERO:
+        local_co = now.astimezone(timezone(timedelta(hours=5, minutes=30)))
+        if local_co.date() == res.check_out_date:
+            std_co = datetime.combine(res.check_out_date, outlet_co.default_check_out_time or time(11, 0))
+            grace_co = int(getattr(outlet_co, "late_checkout_grace_mins", 60) or 60)
+            if local_co.replace(tzinfo=None) > (std_co + timedelta(minutes=grace_co)):
+                late_fee = money(outlet_co.late_checkout_fee)
+                _, gst_r, late_tax, late_grand = await compute_room_charges_for_outlet(session, outlet_id, late_fee, 1)
+                session.add(
+                    FolioLineItem(
+                        client_id=client_id,
+                        outlet_id=outlet_id,
+                        folio_id=folio.id,
+                        charge_category="LATE_CHECKOUT",
+                        description=f"Late Check-Out Fee (after {std_co.strftime('%H:%M')})",
+                        unit_price=late_fee,
+                        quantity=1,
+                        tax_rate=gst_r,
+                        tax_amount=late_tax,
+                        total_amount=late_grand,
+                        posted_by_user_id=user_id,
+                        posted_at=now,
+                    )
+                )
+                folio.subtotal = money(folio.subtotal + late_fee)
+                folio.tax_total = money(folio.tax_total + late_tax)
+                folio.grand_total = money(folio.grand_total + late_grand)
+                folio.balance_due = max(ZERO, money(folio.grand_total - folio.paid_amount))
+                res.grand_total = folio.grand_total
+
     if folio:
         _refresh_folio_status(folio, user_id)
 
@@ -1903,11 +2047,13 @@ async def _close_unarrived(
 ) -> Reservation:
     res = await _load_for_update(session, client_id, outlet_id, reservation_id)
     action = "cancel" if new_status == "CANCELLED" else "mark as no-show"
-    if res.status != "RESERVED":
+    if res.status not in ("RESERVED", "WAITLISTED"):
         hint = " Checked-in guests must be checked out instead." if res.status == "CHECKED_IN" else ""
         raise BookingError(f"Cannot {action} a {res.status.lower()} reservation.{hint}", "INVALID_STATUS")
-    if (actor_role or "").upper() not in CANCELLATION_ROLES:
-        raise BookingError(f"You are not authorized to {action} reservations.", "FORBIDDEN")
+    folio = _primary_folio(res)
+    paid = money(folio.paid_amount) if folio else money(res.paid_amount)
+    if paid > ZERO and (actor_role or "").upper() not in CANCELLATION_ROLES:
+        raise BookingError(f"Only managers or owners can {action} paid reservations.", "FORBIDDEN")
     clean_reason = (reason or "").strip()
     if new_status == "CANCELLED" and not clean_reason:
         raise BookingError("A cancellation reason is required.", "REASON_REQUIRED")
@@ -1916,21 +2062,47 @@ async def _close_unarrived(
             "A reservation can be marked as no-show only on or after its check-in date.", "NO_SHOW_TOO_EARLY"
         )
 
-    folio = _primary_folio(res)
-    paid = money(folio.paid_amount) if folio else money(res.paid_amount)
     if paid > ZERO:
         if retained_fee is None:
-            raise BookingError(
-                f"₹{paid} has been paid. No cancellation policy is configured, so an authorized staff member must "
-                f"enter the amount to retain (₹0 to ₹{paid}); the remainder is recorded as a refund due.",
-                "CANCELLATION_POLICY_REQUIRED",
+            # Automated Cancellation Policy Engine (MISSING-12)
+            outlet_pol = (await session.execute(select(Outlet).where(Outlet.id == outlet_id))).scalar_one_or_none()
+            pen_type = (
+                str(getattr(outlet_pol, "cancel_penalty_type", "NONE") or "NONE").upper() if outlet_pol else "NONE"
             )
-        fee = money(retained_fee)
-        if fee < ZERO or fee > paid:
-            raise BookingError(f"Retained amount must be between ₹0 and ₹{paid}.", "INVALID_AMOUNT")
-        refund = money(paid - fee)
-        policy = "NO_POLICY_CONFIGURED:STAFF_DETERMINED"
-        refund_status = "PENDING_MANUAL_REFUND" if refund > ZERO else "NOT_APPLICABLE"
+            free_hrs = int(getattr(outlet_pol, "free_cancel_hours_before", 24) or 24) if outlet_pol else 24
+            pen_val = money(getattr(outlet_pol, "cancel_penalty_value", ZERO) or ZERO) if outlet_pol else ZERO
+
+            if outlet_pol and pen_type != "NONE":
+                local_now = utc_now().astimezone(timezone(timedelta(hours=5, minutes=30))).replace(tzinfo=None)
+                ci_dt = datetime.combine(res.check_in_date, outlet_pol.default_check_in_time or time(12, 0))
+                hours_until = (ci_dt - local_now).total_seconds() / 3600.0
+                if hours_until >= free_hrs:
+                    fee = ZERO
+                    policy = f"POLICY_FREE_CANCEL_{free_hrs}H"
+                elif pen_type == "ONE_NIGHT":
+                    fee = min(paid, money(res.rate_per_night))
+                    policy = "POLICY_ONE_NIGHT"
+                elif pen_type == "PERCENT":
+                    fee = min(paid, money((paid * pen_val) / Decimal("100")))
+                    policy = f"POLICY_PERCENT_{pen_val}"
+                else:
+                    fee = min(paid, pen_val)
+                    policy = f"POLICY_FIXED_{pen_val}"
+                refund = money(paid - fee)
+                refund_status = "PENDING_MANUAL_REFUND" if refund > ZERO else "NOT_APPLICABLE"
+            else:
+                raise BookingError(
+                    f"₹{paid} has been paid. No cancellation policy is configured, so an authorized staff member must "
+                    f"enter the amount to retain (₹0 to ₹{paid}); the remainder is recorded as a refund due.",
+                    "CANCELLATION_POLICY_REQUIRED",
+                )
+        else:
+            fee = money(retained_fee)
+            if fee < ZERO or fee > paid:
+                raise BookingError(f"Retained amount must be between ₹0 and ₹{paid}.", "INVALID_AMOUNT")
+            refund = money(paid - fee)
+            policy = "NO_POLICY_CONFIGURED:STAFF_DETERMINED"
+            refund_status = "PENDING_MANUAL_REFUND" if refund > ZERO else "NOT_APPLICABLE"
     else:
         if retained_fee not in (None, 0) and money(retained_fee) != ZERO:
             raise BookingError("Nothing has been paid; a retained amount cannot be recorded.", "INVALID_AMOUNT")

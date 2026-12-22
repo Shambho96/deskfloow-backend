@@ -15,6 +15,19 @@ ZERO = Decimal("0.00")
 # Reservation statuses that hold physical room / category inventory.
 ACTIVE_STAY_STATUSES = ("RESERVED", "CHECKED_IN")
 TERMINAL_STATUSES = ("CHECKED_OUT", "CANCELLED", "NO_SHOW")
+VALID_RESERVATION_STATUSES = ("RESERVED", "CHECKED_IN", "CHECKED_OUT", "CANCELLED", "NO_SHOW", "WAITLISTED")
+VALID_BOOKING_SOURCES = (
+    "WALKIN",
+    "DIRECT",
+    "WHATSAPP",
+    "WEBSITE",
+    "OTHER",
+    "BOOKING_COM",
+    "MMT",
+    "GOIBIBO",
+    "AGODA",
+    "AIRBNB",
+)
 
 # Room statuses (single source of truth). "OOO" is a legacy alias of MAINTENANCE.
 ROOM_STATUS_AVAILABLE = "AVAILABLE"

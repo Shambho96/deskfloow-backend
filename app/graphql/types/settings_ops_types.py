@@ -241,3 +241,10 @@ class OutletBookingPolicyGql:
     default_check_in_time: str
     default_check_out_time: str
     turnover_buffer_minutes: int
+    early_checkin_grace_mins: int = 60
+    early_checkin_fee: float = 0.0
+    late_checkout_grace_mins: int = 60
+    late_checkout_fee: float = 0.0
+    free_cancel_hours_before: int = 24
+    cancel_penalty_type: str = "NONE"
+    cancel_penalty_value: float = 0.0

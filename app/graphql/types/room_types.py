@@ -78,6 +78,10 @@ class RoomCategoryType:
     base_price: float
     max_adults: int
     max_children: int
+    base_adults: int = 2
+    max_extra_beds: int = 0
+    extra_adult_charge: float = 0.0
+    extra_child_charge: float = 0.0
     amenities: List[str]
     is_active: bool
     room_count: int
@@ -186,6 +190,10 @@ class CreateRoomCategoryInput:
     code: Optional[str] = None
     max_adults: int = 2
     max_children: int = 1
+    base_adults: int = 2
+    max_extra_beds: int = 0
+    extra_adult_charge: float = 0.0
+    extra_child_charge: float = 0.0
     amenities: Optional[List[str]] = None
 
 
@@ -196,6 +204,10 @@ class UpdateRoomCategoryInput:
     base_price: Optional[float] = None
     max_adults: Optional[int] = None
     max_children: Optional[int] = None
+    base_adults: Optional[int] = None
+    max_extra_beds: Optional[int] = None
+    extra_adult_charge: Optional[float] = None
+    extra_child_charge: Optional[float] = None
     amenities: Optional[List[str]] = None
     is_active: Optional[bool] = None
 

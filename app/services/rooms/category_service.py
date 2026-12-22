@@ -17,6 +17,10 @@ async def create_room_category(
     code: Optional[str] = None,
     max_adults: int = 2,
     max_children: int = 1,
+    base_adults: int = 2,
+    max_extra_beds: int = 0,
+    extra_adult_charge: float = 0.0,
+    extra_child_charge: float = 0.0,
     amenities: Optional[List[str]] = None,
 ) -> RoomCategory:
     ensure_authorized(ctx)
@@ -51,6 +55,10 @@ async def create_room_category(
         base_price=Decimal(str(base_price)),
         max_adults=max_adults,
         max_children=max_children,
+        base_adults=base_adults,
+        max_extra_beds=max_extra_beds,
+        extra_adult_charge=Decimal(str(extra_adult_charge)),
+        extra_child_charge=Decimal(str(extra_child_charge)),
         amenities=amenities_str,
         is_active=True,
     )
@@ -69,6 +77,10 @@ async def update_room_category(
     base_price: Optional[float] = None,
     max_adults: Optional[int] = None,
     max_children: Optional[int] = None,
+    base_adults: Optional[int] = None,
+    max_extra_beds: Optional[int] = None,
+    extra_adult_charge: Optional[float] = None,
+    extra_child_charge: Optional[float] = None,
     amenities: Optional[List[str]] = None,
     is_active: Optional[bool] = None,
 ) -> RoomCategory:
@@ -112,6 +124,14 @@ async def update_room_category(
         cat.max_adults = max_adults
     if max_children is not None:
         cat.max_children = max_children
+    if base_adults is not None:
+        cat.base_adults = base_adults
+    if max_extra_beds is not None:
+        cat.max_extra_beds = max_extra_beds
+    if extra_adult_charge is not None:
+        cat.extra_adult_charge = Decimal(str(extra_adult_charge))
+    if extra_child_charge is not None:
+        cat.extra_child_charge = Decimal(str(extra_child_charge))
     if amenities is not None:
         cat.amenities = ",".join([a.strip() for a in amenities if a.strip()])
     if is_active is not None:
