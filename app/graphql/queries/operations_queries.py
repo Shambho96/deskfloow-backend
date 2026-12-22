@@ -798,6 +798,10 @@ class OperationsQuery:
                 open_pos_count=data["open_pos_count"],
                 no_show_candidates=[map_reservation(r) for r in data["no_show_candidates"]],
                 overstays=[map_reservation(r) for r in data["overstays"]],
+                cash_collected=data.get("cash_collected", 0.0),
+                card_collected=data.get("card_collected", 0.0),
+                upi_collected=data.get("upi_collected", 0.0),
+                total_payments=data.get("total_payments", 0.0),
             )
 
     @strawberry.field

@@ -492,6 +492,10 @@ class NightAuditPreviewType:
     open_pos_count: int
     no_show_candidates: List[ReservationType]
     overstays: List[ReservationType]
+    cash_collected: float = 0.0
+    card_collected: float = 0.0
+    upi_collected: float = 0.0
+    total_payments: float = 0.0
 
 
 @strawberry.input

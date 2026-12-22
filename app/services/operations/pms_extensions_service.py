@@ -634,6 +634,37 @@ async def preview_night_audit(
         )
     ).scalar_one_or_none()
 
+    from app.services.operations.common import to_business_date
+
+    day_payments = (
+        (
+            await session.execute(
+                select(FolioPayment).where(
+                    FolioPayment.client_id == client_id,
+                    FolioPayment.outlet_id == outlet_id,
+                    FolioPayment.status == "COMPLETED",
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    cash_collected = ZERO
+    card_collected = ZERO
+    upi_collected = ZERO
+    total_payments = ZERO
+    for p in day_payments:
+        if p.payment_date and to_business_date(p.payment_date) == audit_date:
+            amt = money(p.amount)
+            total_payments = money(total_payments + amt)
+            pm = (p.payment_method or "").upper()
+            if pm == "CASH":
+                cash_collected = money(cash_collected + amt)
+            elif pm in ("CREDIT_CARD", "DEBIT_CARD"):
+                card_collected = money(card_collected + amt)
+            elif pm == "UPI_QR":
+                upi_collected = money(upi_collected + amt)
+
     return {
         "audit_date": audit_date.isoformat(),
         "is_closed": already_closed is not None,
@@ -646,6 +677,10 @@ async def preview_night_audit(
         "no_show_candidates": no_show_candidates,
         "overstays": overstays,
         "open_pos_count": open_pos_count,
+        "cash_collected": float(cash_collected),
+        "card_collected": float(card_collected),
+        "upi_collected": float(upi_collected),
+        "total_payments": float(total_payments),
     }
 
 
