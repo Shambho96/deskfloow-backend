@@ -109,6 +109,16 @@ async def update_floor(
     if name is not None:
         floor.name = name.strip()
     if is_active is not None:
+        if not is_active and floor.is_active:
+            room_count_res = await db.execute(
+                select(func.count(Room.id)).where(Room.floor_id == floor_id, Room.is_active == True)
+            )
+            room_count = room_count_res.scalar() or 0
+            if room_count > 0:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f'Cannot deactivate floor "{floor.name}" because {room_count} active rooms lie on it. Move or delete rooms first.',
+                )
         floor.is_active = is_active
 
     await db.commit()

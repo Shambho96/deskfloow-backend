@@ -12,7 +12,7 @@ from app.services.operations.common import BookingError, ZERO, generate_random_c
 
 # Manual payment recording only: staff collect money outside the PMS and record method + amount.
 VALID_PAYMENT_METHODS = ("CASH", "UPI_QR", "CREDIT_CARD", "DEBIT_CARD", "BANK_TRANSFER")
-VALID_CHARGE_CATEGORIES = ("FOOD_BEVERAGE", "MINIBAR", "LAUNDRY", "SPA", "ROOM_CHARGE", "OTHER")
+VALID_CHARGE_CATEGORIES = ("FOOD_BEVERAGE", "MINIBAR", "LAUNDRY", "SPA", "ROOM_CHARGE", "MISC", "OTHER")
 
 
 async def settle_folio_payment(

@@ -388,26 +388,32 @@ async def settle_pos_order(
             raise ValueError("Guest folio not found for this reservation.")
 
         taxable_net = max(Decimal("0.00"), Decimal(str(order.subtotal)) - disc)
-        eff_tax_rate = (
-            round(float(order.tax_amount) / float(taxable_net) * 100, 2) if taxable_net > Decimal("0.00") else 0.0
-        )
-        await add_folio_charge(
-            db,
-            int(folio.client_id),
-            outlet_id,
-            user_id,
-            {
-                "folio_id": int(folio.id),
-                "charge_category": "FOOD_BEVERAGE",
-                "description": (
-                    f"POS Order #{order.order_number} ({order.channel.replace('_', ' ')})"
-                    f" - Room {order.room_number or ''} • {order.guest_name}"
-                ).strip(),
-                "quantity": 1,
-                "unit_price": float(taxable_net),
-                "tax_rate": eff_tax_rate,
-            },
-        )
+        if net_total > Decimal("0.00"):
+            from app.services.tax_service import is_outlet_tax_inclusive
+
+            tax_inclusive = await is_outlet_tax_inclusive(db, outlet_id)
+            eff_tax_rate = (
+                round(float(order.tax_amount) / float(taxable_net) * 100, 2) if taxable_net > Decimal("0.00") else 0.0
+            )
+            # In tax-inclusive mode, add_folio_charge extracts GST from unit_price, so pass gross net_total
+            charge_unit_price = float(net_total) if tax_inclusive else float(taxable_net)
+            await add_folio_charge(
+                db,
+                int(folio.client_id),
+                outlet_id,
+                user_id,
+                {
+                    "folio_id": int(folio.id),
+                    "charge_category": "FOOD_BEVERAGE",
+                    "description": (
+                        f"POS Order #{order.order_number} ({order.channel.replace('_', ' ')})"
+                        f" - Room {order.room_number or ''} • {order.guest_name}"
+                    ).strip(),
+                    "quantity": 1,
+                    "unit_price": charge_unit_price,
+                    "tax_rate": eff_tax_rate,
+                },
+            )
         order.payment_status = "POSTED_TO_ROOM"
         order.folio_id = folio.id
     else:

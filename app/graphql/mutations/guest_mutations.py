@@ -107,6 +107,8 @@ class GuestMutation:
     async def update_crm_guest(self, info: Info, id: int, input: UpdateGuestInput) -> GuestCRMItemType:
         """Update an existing guest profile in the outlet CRM."""
         ctx = get_auth_context(info)
+        if input.is_blacklisted is not None:
+            require_admin_role(ctx)
         data = {
             "first_name": input.first_name,
             "last_name": input.last_name,

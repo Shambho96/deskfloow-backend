@@ -267,6 +267,9 @@ class HousekeepingTaskType:
     notes: Optional[str] = None
     started_at: Optional[str] = None
     completed_at: Optional[str] = None
+    room_status: Optional[str] = None
+    has_arrival_today: bool = False
+    arrival_guest_name: Optional[str] = None
 
 
 @strawberry.type

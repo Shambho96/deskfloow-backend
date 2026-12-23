@@ -223,8 +223,6 @@ class UpdateRoomInput:
     custom_name: Optional[str] = None
     custom_price: Optional[float] = None
     custom_amenities: Optional[List[str]] = None
-    is_shared_room: Optional[bool] = False
-    bed_capacity: Optional[int] = 1
     status: Optional[RoomStatusEnum] = None
     is_active: Optional[bool] = None
     is_shared_room: Optional[bool] = None

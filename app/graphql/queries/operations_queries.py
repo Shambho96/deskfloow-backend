@@ -360,6 +360,7 @@ class OperationsQuery:
                 status_filter=status_filter,
                 target_date=target_date,
             )
+            arrival_by_room = raw.get("arrival_by_room") or {}
             tasks = [
                 HousekeepingTaskType(
                     id=int(t.id),
@@ -371,6 +372,9 @@ class OperationsQuery:
                     notes=t.notes,
                     started_at=t.started_at.isoformat() if t.started_at else None,
                     completed_at=t.completed_at.isoformat() if t.completed_at else None,
+                    room_status=t.room.status if t.room else None,
+                    has_arrival_today=int(t.room_id) in arrival_by_room,
+                    arrival_guest_name=arrival_by_room.get(int(t.room_id)),
                 )
                 for t in raw["active_tasks"]
             ]

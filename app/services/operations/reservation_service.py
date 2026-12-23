@@ -908,7 +908,20 @@ async def _vacate_room_if_empty(
         room.status = "OCCUPIED"
         return
     room.status = "CLEANING"
-    session.add(_housekeeping_task(client_id, outlet_id, room.id, notes))
+    existing_open_hk = (
+        await session.execute(
+            select(HousekeepingTask.id)
+            .where(
+                HousekeepingTask.client_id == client_id,
+                HousekeepingTask.outlet_id == outlet_id,
+                HousekeepingTask.room_id == room.id,
+                HousekeepingTask.status.in_(("PENDING", "IN_PROGRESS")),
+            )
+            .limit(1)
+        )
+    ).first()
+    if not existing_open_hk:
+        session.add(_housekeeping_task(client_id, outlet_id, room.id, notes))
 
 
 def _housekeeping_task(client_id, outlet_id, room_id, notes, priority="NORMAL") -> HousekeepingTask:
@@ -1650,7 +1663,15 @@ async def revert_check_out(
 # =============================================================================
 
 
-def quote_room_change(res: Reservation, target_room: Room, target_category: RoomCategory) -> Dict[str, Any]:
+def quote_room_change(
+    res: Reservation,
+    target_room: Room,
+    target_category: RoomCategory,
+    *,
+    old_tax_rate_override: Optional[Decimal] = None,
+    new_tax_rate_override: Optional[Decimal] = None,
+    tax_inclusive: bool = False,
+) -> Dict[str, Any]:
     is_hourly = bool(res.is_hourly_booking)
     units = max(1, int(res.booked_hours or 1)) if is_hourly else max(1, (res.check_out_date - res.check_in_date).days)
     current_rate = money(res.rate_per_night)
@@ -1663,7 +1684,12 @@ def quote_room_change(res: Reservation, target_room: Room, target_category: Room
         )
     else:
         new_rate = current_rate
-    _, _, _, current_total = compute_room_charges(current_rate, units)
+
+    def _calc_total(rate: Decimal, qty: int, tr_override: Optional[Decimal]) -> Decimal:
+        gross, _, _, excl_grand = compute_room_charges(rate, qty, tax_rate_override=tr_override)
+        return gross if tax_inclusive else excl_grand
+
+    current_total = _calc_total(current_rate, units, old_tax_rate_override)
 
     past_nights = 0
     remaining_units = units
@@ -1674,11 +1700,11 @@ def quote_room_change(res: Reservation, target_room: Room, target_category: Room
             remaining_units = units - stayed
 
     if past_nights > 0 and category_changed:
-        _, _, _, past_total = compute_room_charges(current_rate, past_nights)
-        _, _, _, rem_total = compute_room_charges(new_rate, remaining_units)
+        past_total = _calc_total(current_rate, past_nights, old_tax_rate_override)
+        rem_total = _calc_total(new_rate, remaining_units, new_tax_rate_override)
         new_total = money(past_total + rem_total)
     else:
-        _, _, _, new_total = compute_room_charges(new_rate, units)
+        new_total = _calc_total(new_rate, units, new_tax_rate_override if category_changed else old_tax_rate_override)
 
     return {
         "reservation_id": res.id,
@@ -1714,7 +1740,27 @@ async def get_room_change_quote(session, client_id, outlet_id, reservation_id, n
     if not room or not room.is_active:
         raise BookingError("Target room does not belong to this property or is inactive.", "ROOM_NOT_FOUND")
     cat = await session.get(RoomCategory, room.category_id or res.category_id)
-    return quote_room_change(res, room, cat)
+    is_hourly = bool(res.is_hourly_booking)
+    units = max(1, int(res.booked_hours or 1)) if is_hourly else max(1, (res.check_out_date - res.check_in_date).days)
+    old_rate = money(res.rate_per_night)
+    new_rate = (
+        (_default_hourly_rate(room, cat) if is_hourly else default_rate(room, cat))
+        if cat.id != res.category_id
+        else old_rate
+    )
+    old_basis = max(old_rate, money(old_rate * units)) if is_hourly else old_rate
+    new_basis = max(new_rate, money(new_rate * units)) if is_hourly else new_rate
+    old_tr = await resolve_gst_rate(session, outlet_id, "ROOM_CHARGE", old_basis)
+    new_tr = await resolve_gst_rate(session, outlet_id, "ROOM_CHARGE", new_basis)
+    tax_inc = await is_outlet_tax_inclusive(session, outlet_id)
+    return quote_room_change(
+        res,
+        room,
+        cat,
+        old_tax_rate_override=old_tr,
+        new_tax_rate_override=new_tr,
+        tax_inclusive=tax_inc,
+    )
 
 
 def _price_confirmation_error(q: Dict[str, Any]) -> BookingError:
@@ -1750,7 +1796,27 @@ async def reassign_room(
     if not target or not target.is_active:
         raise BookingError("Target room does not belong to this property or is inactive.", "ROOM_NOT_FOUND")
     target_category = await session.get(RoomCategory, target.category_id or res.category_id)
-    quote = quote_room_change(res, target, target_category)
+    is_hourly = bool(res.is_hourly_booking)
+    units = max(1, int(res.booked_hours or 1)) if is_hourly else max(1, (res.check_out_date - res.check_in_date).days)
+    old_rate_q = money(res.rate_per_night)
+    new_rate_q = (
+        (_default_hourly_rate(target, target_category) if is_hourly else default_rate(target, target_category))
+        if target_category.id != res.category_id
+        else old_rate_q
+    )
+    old_basis_q = max(old_rate_q, money(old_rate_q * units)) if is_hourly else old_rate_q
+    new_basis_q = max(new_rate_q, money(new_rate_q * units)) if is_hourly else new_rate_q
+    old_tr_q = await resolve_gst_rate(session, outlet_id, "ROOM_CHARGE", old_basis_q)
+    new_tr_q = await resolve_gst_rate(session, outlet_id, "ROOM_CHARGE", new_basis_q)
+    tax_inc_q = await is_outlet_tax_inclusive(session, outlet_id)
+    quote = quote_room_change(
+        res,
+        target,
+        target_category,
+        old_tax_rate_override=old_tr_q,
+        new_tax_rate_override=new_tr_q,
+        tax_inclusive=tax_inc_q,
+    )
     if quote["requires_confirmation"] and not confirm_price_change:
         raise _price_confirmation_error(quote)
     is_shared = bool(res.is_shared_booking)
@@ -1868,6 +1934,9 @@ async def reassign_room(
                 tax_inclusive=tax_inc,
             )
 
+        if res.meal_plan_id:
+            await _recompute_meal_plan_for_folio(session, client_id, outlet_id, user_id, res, folio, res.check_out_date)
+
     if res.status == "CHECKED_IN":
         if old_room_id and old_room_id in rooms:
             await _vacate_room_if_empty(
@@ -1879,6 +1948,14 @@ async def reassign_room(
                 f"Room vacated by in-house move of reservation {res.reservation_code}",
             )
         locked_target.status = "OCCUPIED"
+        await session.execute(
+            delete(HousekeepingTask).where(
+                HousekeepingTask.client_id == client_id,
+                HousekeepingTask.outlet_id == outlet_id,
+                HousekeepingTask.room_id == locked_target.id,
+                HousekeepingTask.status.in_(("PENDING", "IN_PROGRESS")),
+            )
+        )
 
     _audit(
         session,
@@ -2093,6 +2170,14 @@ async def update_reservation(
             )
         if target_room_id in rooms:
             rooms[target_room_id].status = "OCCUPIED"
+            await session.execute(
+                delete(HousekeepingTask).where(
+                    HousekeepingTask.client_id == client_id,
+                    HousekeepingTask.outlet_id == outlet_id,
+                    HousekeepingTask.room_id == target_room_id,
+                    HousekeepingTask.status.in_(("PENDING", "IN_PROGRESS")),
+                )
+            )
 
     res.room_id = target_room_id
     res.room = locked_target_room

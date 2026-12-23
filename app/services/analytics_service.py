@@ -64,7 +64,12 @@ async def get_dashboard_analytics(
     ooo_tickets = ooo_res.scalars().all()
     ooo_room_ids = {t.room_id for t in ooo_tickets}
 
-    # 4. Fetch active housekeeping tasks
+    # 4. Fetch active housekeeping tasks & active CHECKED_IN rooms (for live occupancy & HK sync)
+    from app.services.operations.common import business_today
+
+    today = business_today()
+    is_live_today = target_date == today
+
     hk_stmt = select(HousekeepingTask).where(
         HousekeepingTask.client_id == client_id,
         HousekeepingTask.outlet_id == outlet_id,
@@ -72,10 +77,25 @@ async def get_dashboard_analytics(
     )
     hk_res = await session.execute(hk_stmt)
     hk_tasks = hk_res.scalars().all()
-    in_progress_room_ids = {t.room_id for t in hk_tasks if t.status == "IN_PROGRESS"}
-    pending_room_ids = {t.room_id for t in hk_tasks if t.status == "PENDING"}
+    in_progress_room_ids = {int(t.room_id) for t in hk_tasks if t.status == "IN_PROGRESS"}
 
-    # 5. Classify Housekeeping Status across physical rooms
+    active_checked_in_res = (
+        (
+            await session.execute(
+                select(Reservation).where(
+                    Reservation.client_id == client_id,
+                    Reservation.outlet_id == outlet_id,
+                    Reservation.status == "CHECKED_IN",
+                    Reservation.check_in_date <= target_date,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    checked_in_room_ids = {int(r.room_id) for r in active_checked_in_res if r.room_id is not None}
+
+    # 5. Classify Housekeeping Status across physical rooms (aligned with Room Board & Housekeeping Hub)
     clean_rooms = []
     cleaning_rooms = []
     dirty_rooms = []
@@ -89,12 +109,13 @@ async def get_dashboard_analytics(
         if r_id in ooo_room_ids or r.status in ("OOO", "MAINTENANCE"):
             room_status = "OOO"
             ooo_rooms.append(r)
-        elif r_id in in_progress_room_ids or r.status == "CLEANING":
-            room_status = "CLEANING"
-            cleaning_rooms.append(r)
-        elif r_id in pending_room_ids or r.status == "DIRTY":
-            room_status = "DIRTY"
-            dirty_rooms.append(r)
+        elif r_id not in checked_in_room_ids and r.status == "CLEANING":
+            if r_id in in_progress_room_ids:
+                room_status = "CLEANING"
+                cleaning_rooms.append(r)
+            else:
+                room_status = "DIRTY"
+                dirty_rooms.append(r)
         else:
             room_status = "CLEAN"
             clean_rooms.append(r)
@@ -118,16 +139,24 @@ async def get_dashboard_analytics(
         Reservation.outlet_id == outlet_id,
         Reservation.status.not_in(["CANCELLED", "NO_SHOW"]),
         Reservation.check_in_date <= target_date,
-        Reservation.check_out_date > start_trend_date,
+        or_(
+            Reservation.check_out_date > start_trend_date,
+            Reservation.status == "CHECKED_IN",
+        ),
     )
     trend_res = await session.execute(trend_reservations_stmt)
     active_range_reservations = trend_res.scalars().all()
 
     # 7. In-House Occupancy and Revenue for Target Date
-    # Guest stays if check_in_date <= target_date < check_out_date
-    target_date_inhouse = [
-        res for res in active_range_reservations if res.check_in_date <= target_date < res.check_out_date
-    ]
+    # On today, include all active CHECKED_IN guests (including overstays) to match Room Board & HK Hub.
+    if is_live_today:
+        target_date_inhouse = list(active_checked_in_res)
+    else:
+        target_date_inhouse = [
+            res
+            for res in active_range_reservations
+            if res.status in ("CHECKED_IN", "CHECKED_OUT") and res.check_in_date <= target_date < res.check_out_date
+        ]
     occupied_count = len(target_date_inhouse)
     daily_room_revenue = sum(float(res.rate_per_night or 0.0) for res in target_date_inhouse)
 

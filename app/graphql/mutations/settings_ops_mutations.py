@@ -172,13 +172,25 @@ class SettingsOpsMutation:
 
             await db.execute(delete(OutletTaxRule).where(OutletTaxRule.outlet_id == outlet_id))
             new_rules: List[OutletTaxRule] = []
+            seen_slabs = set()
             for item in input.rules:
+                if item.gst_rate < 0 or item.gst_rate > 50:
+                    raise ValueError(f"GST rate ({item.gst_rate}%) must be between 0% and 50%.")
+                cat_upper = item.charge_category.strip().upper()
+                min_amt = Decimal(str(item.min_amount)) if item.min_amount is not None else None
+                max_amt = Decimal(str(item.max_amount)) if item.max_amount is not None else None
+                if min_amt is not None and max_amt is not None and max_amt < min_amt:
+                    raise ValueError(f"Tax slab max amount ({max_amt}) cannot be less than min amount ({min_amt}).")
+                slab_key = (cat_upper, min_amt, max_amt)
+                if slab_key in seen_slabs:
+                    raise ValueError(f"Duplicate tax slab for {cat_upper} ({min_amt} - {max_amt}).")
+                seen_slabs.add(slab_key)
                 rule = OutletTaxRule(
                     client_id=client_id,
                     outlet_id=outlet_id,
-                    charge_category=item.charge_category.strip().upper(),
-                    min_amount=Decimal(str(item.min_amount)) if item.min_amount is not None else None,
-                    max_amount=Decimal(str(item.max_amount)) if item.max_amount is not None else None,
+                    charge_category=cat_upper,
+                    min_amount=min_amt,
+                    max_amount=max_amt,
                     gst_rate=Decimal(str(round(item.gst_rate, 2))),
                     sac_code=(item.sac_code or "").strip() or None,
                     description=(item.description or "").strip() or None,
