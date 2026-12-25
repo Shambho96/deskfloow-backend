@@ -1121,11 +1121,16 @@ async def get_category_availability(
 
 
 def _maintenance_overlap(check_in: date, check_out: date):
+    upper_bound = (
+        MaintenanceTicket.blocked_from_date <= check_in
+        if check_in == check_out
+        else MaintenanceTicket.blocked_from_date < check_out
+    )
     return and_(
         MaintenanceTicket.is_room_ooo.is_(True),
         MaintenanceTicket.status.notin_(["RESOLVED", "CANCELLED"]),
         MaintenanceTicket.blocked_from_date.isnot(None),
-        MaintenanceTicket.blocked_from_date < check_out,
+        upper_bound,
         or_(MaintenanceTicket.blocked_to_date.is_(None), MaintenanceTicket.blocked_to_date >= check_in),
     )
 

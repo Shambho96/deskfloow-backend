@@ -434,7 +434,7 @@ async def _apply_room_status_transition(db: AsyncSession, ctx: UserContext, room
                         MaintenanceTicket.client_id == client_id,
                         MaintenanceTicket.outlet_id == outlet_id,
                         MaintenanceTicket.room_id == room.id,
-                        MaintenanceTicket.status != "RESOLVED",
+                        MaintenanceTicket.status.notin_(["RESOLVED", "CANCELLED"]),
                     )
                 )
             )
@@ -453,7 +453,7 @@ async def _apply_room_status_transition(db: AsyncSession, ctx: UserContext, room
                             MaintenanceTicket.client_id == client_id,
                             MaintenanceTicket.outlet_id == outlet_id,
                             MaintenanceTicket.room_id == room.id,
-                            MaintenanceTicket.status != "RESOLVED",
+                            MaintenanceTicket.status.notin_(["RESOLVED", "CANCELLED"]),
                         )
                     )
                 )

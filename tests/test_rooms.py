@@ -12,6 +12,7 @@ from app.db.base import Base
 from app.models import Client, Outlet, User, UserClientOutletMapping
 from app.core.security import hash_password, encrypt_phone, hash_phone_blind
 
+
 @pytest_asyncio.fixture(autouse=True)
 async def setup_test_db():
     """Drops and re-creates in-memory SQLite tables before each test."""
@@ -23,7 +24,9 @@ async def setup_test_db():
         client = Client(id=1, name="Grand Palace Hotel", is_active=True)
         session.add(client)
 
-        outlet = Outlet(id=101, client_id=1, name="Grand Palace - Ichalkaranji", city="Ichalkaranji", phone="+912302400001")
+        outlet = Outlet(
+            id=101, client_id=1, name="Grand Palace - Ichalkaranji", city="Ichalkaranji", phone="+912302400001"
+        )
         session.add(outlet)
 
         owner = User(
@@ -36,7 +39,7 @@ async def setup_test_db():
             phone_hash=hash_phone_blind("+919900011122"),
             role="OWNER",
             can_login=True,
-            is_active=True
+            is_active=True,
         )
         session.add(owner)
 
@@ -50,10 +53,9 @@ async def test_floor_category_room_lifecycle():
     """End-to-end test for creating floors, categories, rooms, bulk rooms, updating statuses and layout queries."""
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         # 1. Login as owner
-        login_res = await ac.post("/api/v1/auth/login", json={
-            "email": "owner@grandpalace.com",
-            "password": "Owner@123"
-        })
+        login_res = await ac.post(
+            "/api/v1/auth/login", json={"email": "owner@grandpalace.com", "password": "Owner@123"}
+        )
         assert login_res.status_code == 200
         ac.cookies.update(login_res.cookies)
 
@@ -243,15 +245,17 @@ async def test_multi_building_freehand_campus_designer():
     """End-to-end test for multi-building support, physical elevation floor reordering, free-hand custom rooms, utilities, and campus layout."""
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         # 1. Login as owner
-        login_res = await ac.post("/api/v1/auth/login", json={
-            "email": "owner@grandpalace.com",
-            "password": "Owner@123"
-        })
+        login_res = await ac.post(
+            "/api/v1/auth/login", json={"email": "owner@grandpalace.com", "password": "Owner@123"}
+        )
         assert login_res.status_code == 200
         ac.cookies.update(login_res.cookies)
 
         # 2. Create Building 1: Main Ocean Tower
-        res = await ac.post("/graphql", json={"query": """
+        res = await ac.post(
+            "/graphql",
+            json={
+                "query": """
         mutation {
             createBuilding(input: { name: "Main Ocean Tower", code: "MOT", buildingType: "HOTEL_TOWER" }) {
                 id
@@ -261,14 +265,19 @@ async def test_multi_building_freehand_campus_designer():
                 displayOrder
             }
         }
-        """})
+        """
+            },
+        )
         assert res.status_code == 200
         b1_data = res.json()["data"]["createBuilding"]
         b1_id = b1_data["id"]
         assert b1_data["name"] == "Main Ocean Tower"
 
         # 3. Create Building 2: Heritage Beach Villas
-        res = await ac.post("/graphql", json={"query": """
+        res = await ac.post(
+            "/graphql",
+            json={
+                "query": """
         mutation {
             createBuilding(input: { name: "Heritage Beach Villas", code: "HBV", buildingType: "VILLAS" }) {
                 id
@@ -276,24 +285,34 @@ async def test_multi_building_freehand_campus_designer():
                 code
             }
         }
-        """})
+        """
+            },
+        )
         b2_data = res.json()["data"]["createBuilding"]
         b2_id = b2_data["id"]
 
         # 4. Create Floors in Building 1 (Floor 1: Ground Floor, Floor 2: Upper Deck)
-        res = await ac.post("/graphql", json={"query": f"""
+        res = await ac.post(
+            "/graphql",
+            json={
+                "query": f"""
         mutation {{
             f1: createFloor(input: {{ buildingId: {b1_id}, floorNumber: 1, name: "Ground Floor" }}) {{ id floorNumber }}
             f2: createFloor(input: {{ buildingId: {b1_id}, floorNumber: 2, name: "Upper Deck" }}) {{ id floorNumber }}
         }}
-        """})
+        """
+            },
+        )
         floors_b1 = res.json()["data"]
         f1_id = floors_b1["f1"]["id"]
         f2_id = floors_b1["f2"]["id"]
 
         # 5. Test Physical Floor Reordering (Option 1: bottom-to-top swap)
         # Invert order: make f2 the bottom floor (1) and f1 the top floor (2)
-        res = await ac.post("/graphql", json={"query": f"""
+        res = await ac.post(
+            "/graphql",
+            json={
+                "query": f"""
         mutation {{
             reorderFloors(input: {{
                 buildingId: {b1_id},
@@ -304,7 +323,9 @@ async def test_multi_building_freehand_campus_designer():
                 name
             }}
         }}
-        """})
+        """
+            },
+        )
         reordered = res.json()["data"]["reorderFloors"]
         assert len(reordered) == 2
         assert reordered[0]["id"] == f2_id
@@ -313,7 +334,10 @@ async def test_multi_building_freehand_campus_designer():
         assert reordered[1]["floorNumber"] == 2
 
         # 6. Create Free-Hand Custom Room (NO category, manual price 8500, custom amenities)
-        res = await ac.post("/graphql", json={"query": f"""
+        res = await ac.post(
+            "/graphql",
+            json={
+                "query": f"""
         mutation {{
             createRoom(input: {{
                 floorId: {f2_id},
@@ -332,7 +356,9 @@ async def test_multi_building_freehand_campus_designer():
                 customAmenities
             }}
         }}
-        """})
+        """
+            },
+        )
         room_data = res.json()["data"]["createRoom"]
         room_id = room_data["id"]
         assert room_data["roomNumber"] == "PENTHOUSE-101"
@@ -341,15 +367,23 @@ async def test_multi_building_freehand_campus_designer():
         assert "Private Jacuzzi" in room_data["customAmenities"]
 
         # 7. Create Floor in Building 2 and Drag/Move Room to Building 2's Floor
-        res = await ac.post("/graphql", json={"query": f"""
+        res = await ac.post(
+            "/graphql",
+            json={
+                "query": f"""
         mutation {{
             createFloor(input: {{ buildingId: {b2_id}, floorNumber: 1, name: "Villa Grounds" }}) {{ id }}
         }}
-        """})
+        """
+            },
+        )
         villa_floor_id = res.json()["data"]["createFloor"]["id"]
 
         # Move room across buildings/floors
-        res = await ac.post("/graphql", json={"query": f"""
+        res = await ac.post(
+            "/graphql",
+            json={
+                "query": f"""
         mutation {{
             updateRoom(id: {room_id}, input: {{
                 floorId: {villa_floor_id}
@@ -360,13 +394,18 @@ async def test_multi_building_freehand_campus_designer():
                 buildingName
             }}
         }}
-        """})
+        """
+            },
+        )
         moved_room = res.json()["data"]["updateRoom"]
         assert moved_room["floorId"] == villa_floor_id
         assert moved_room["buildingName"] == "Heritage Beach Villas"
 
         # 8. Create Utility in Building 1 (Infinity Pool) and test status toggling
-        res = await ac.post("/graphql", json={"query": f"""
+        res = await ac.post(
+            "/graphql",
+            json={
+                "query": f"""
         mutation {{
             createUtility(input: {{
                 buildingId: {b1_id},
@@ -384,25 +423,35 @@ async def test_multi_building_freehand_campus_designer():
                 amenities
             }}
         }}
-        """})
+        """
+            },
+        )
         pool_data = res.json()["data"]["createUtility"]
         pool_id = pool_data["id"]
         assert pool_data["status"] == "OPEN"
         assert "Poolside Bar" in pool_data["amenities"]
 
         # Toggle status to CLEANING
-        res = await ac.post("/graphql", json={"query": f"""
+        res = await ac.post(
+            "/graphql",
+            json={
+                "query": f"""
         mutation {{
             updateUtilityStatus(id: {pool_id}, status: CLEANING) {{
                 id
                 status
             }}
         }}
-        """})
+        """
+            },
+        )
         assert res.json()["data"]["updateUtilityStatus"]["status"] == "CLEANING"
 
         # 9. Query Full Campus Layout
-        res = await ac.post("/graphql", json={"query": """
+        res = await ac.post(
+            "/graphql",
+            json={
+                "query": """
         query {
             campusLayout {
                 status
@@ -436,10 +485,11 @@ async def test_multi_building_freehand_campus_designer():
                 }
             }
         }
-        """})
+        """
+            },
+        )
         campus = res.json()["data"]["campusLayout"]
         assert campus["status"] == "success"
         assert campus["totalBuildings"] == 2
         assert campus["totalRooms"] == 1
         assert campus["totalUtilities"] == 1
-

@@ -178,12 +178,17 @@ def _compute_stay_units(
 
 
 def _maintenance_overlap(check_in: date, check_out: date):
-    """Active out-of-order maintenance tickets whose inclusive block dates touch a night in [check_in, check_out)."""
+    """Active out-of-order maintenance tickets whose inclusive block dates touch a night in [check_in, check_out) or same-day hourly stay."""
+    upper_bound = (
+        MaintenanceTicket.blocked_from_date <= check_in
+        if check_in == check_out
+        else MaintenanceTicket.blocked_from_date < check_out
+    )
     return and_(
         MaintenanceTicket.is_room_ooo.is_(True),
         MaintenanceTicket.status.notin_(["RESOLVED", "CANCELLED"]),
         MaintenanceTicket.blocked_from_date.isnot(None),
-        MaintenanceTicket.blocked_from_date < check_out,
+        upper_bound,
         or_(MaintenanceTicket.blocked_to_date.is_(None), MaintenanceTicket.blocked_to_date >= check_in),
     )
 
@@ -652,6 +657,43 @@ def _apply_room_pricing(
     _recalculate_folio_totals(res, folio)
 
 
+def _apply_exact_room_pricing(
+    res: Reservation,
+    folio: Optional[GuestFolio],
+    avg_rate: Decimal,
+    total_sub: Decimal,
+    effective_tax_rate: Decimal,
+    total_tax: Decimal,
+    total_grand: Decimal,
+    units: int,
+    *,
+    is_hourly: bool = False,
+) -> None:
+    """Applies pre-computed exact per-night room charges (zero rounding drift for variable-rate stays)."""
+    res.rate_per_night = money(avg_rate)
+    res.total_room_charges = money(total_sub)
+    res.tax_amount = money(total_tax)
+    res.grand_total = money(total_grand)
+    if not folio or folio.status not in ("OPEN", "SETTLED"):
+        return
+    room_items = [li for li in folio.line_items if li.charge_category == "ROOM_CHARGE"]
+    room_item = room_items[0] if room_items else None
+    if room_item:
+        room_item.description = (
+            f"Room Tariff ({units} hour{'s' if units != 1 else ''} @ ₹{money(avg_rate)}/hr)"
+            if is_hourly
+            else f"Room Tariff ({units} night{'s' if units != 1 else ''} · avg ₹{money(avg_rate)}/nt)"
+        )
+        room_item.unit_price = money(avg_rate)
+        room_item.quantity = units
+        room_item.tax_rate = money(effective_tax_rate)
+        room_item.tax_amount = money(total_tax)
+        room_item.total_amount = money(total_grand)
+        for extra_room_item in room_items[1:]:
+            folio.line_items.remove(extra_room_item)
+    _recalculate_folio_totals(res, folio)
+
+
 async def _recompute_meal_plan_for_folio(
     session: AsyncSession,
     client_id: int,
@@ -951,6 +993,8 @@ async def create_reservation(
     user_id: Optional[int],
     data: Dict[str, Any],
     actor_role: Optional[str] = None,
+    *,
+    _commit: bool = True,
 ) -> Reservation:
     """Creates ONE reservation for ONE room/category with guest upsert, folio, optional advance payment and
     optional atomic instant check-in, all inside a single transaction."""
@@ -991,6 +1035,8 @@ async def create_reservation(
         raise BookingError("Waitlisted bookings cannot be checked in immediately.", "INVALID_STATUS")
 
     category = await session.get(RoomCategory, category_id)
+    if not category or category.client_id != client_id or category.outlet_id != outlet_id or not category.is_active:
+        raise BookingError("Room category not found for this outlet.", "CATEGORY_NOT_FOUND")
     adults = int(data.get("adults_count") if data.get("adults_count") is not None else 1)
     children = int(data.get("children_count") if data.get("children_count") is not None else 0)
     _validate_occupancy(category, adults, children)
@@ -1050,50 +1096,33 @@ async def create_reservation(
 
     raw_rate = data.get("rate_per_night")
     nightly_breakdown: List[Tuple[date, Decimal]] = []
+    has_dynamic_overrides = False
     if raw_rate is not None:
         rate = money(raw_rate)
     elif is_hourly:
         rate = _default_hourly_rate(room, category)
     else:
-        base_rate = default_rate(room, category)
-        base_adults = int(getattr(category, "base_adults", 2) or 2)
-        extra_adults = max(0, adults - base_adults)
-        extra_adult_fee = money(getattr(category, "extra_adult_charge", ZERO) or ZERO)
-        extra_child_fee = money(getattr(category, "extra_child_charge", ZERO) or ZERO)
-        extra_pax_fee = money((extra_adults * extra_adult_fee) + (children * extra_child_fee))
-
-        # Dynamic Rate Calendar (MISSING-03): check per-night overrides for [check_in, check_out)
-        override_rows = (
-            (
-                await session.execute(
-                    select(CategoryRateOverride).where(
-                        CategoryRateOverride.outlet_id == outlet_id,
-                        CategoryRateOverride.category_id == category_id,
-                        CategoryRateOverride.rate_date >= check_in,
-                        CategoryRateOverride.rate_date < check_out,
-                    )
-                )
-            )
-            .scalars()
-            .all()
+        from app.services.operations.pms_extensions_service import (
+            compute_nightly_room_charges,
+            resolve_nightly_rates,
         )
-        override_map = {ov.rate_date: money(ov.rate) for ov in override_rows}
-        if override_map and billable_units > 0:
-            total_nightly = ZERO
-            for offset in range(billable_units):
-                stay_day = check_in + timedelta(days=offset)
-                day_base = override_map.get(stay_day, base_rate)
-                day_rate = money(day_base + extra_pax_fee)
-                nightly_breakdown.append((stay_day, day_rate))
-                total_nightly = money(total_nightly + day_rate)
-            rate = money(total_nightly / billable_units)
+
+        resolved_nights, has_dynamic_overrides = await resolve_nightly_rates(
+            session, outlet_id, category, room, check_in, check_out, adults, children
+        )
+        if has_dynamic_overrides and resolved_nights:
+            nightly_breakdown = resolved_nights
+            total, tax_rate, tax, grand, rate = await compute_nightly_room_charges(
+                session, outlet_id, nightly_breakdown
+            )
         else:
-            rate = money(base_rate + extra_pax_fee)
+            rate = resolved_nights[0][1] if resolved_nights else default_rate(room, category)
     if rate < ZERO:
         raise BookingError("Room rate cannot be negative.", "INVALID_RATE")
-    total, tax_rate, tax, grand = await compute_room_charges_for_outlet(
-        session, outlet_id, rate, billable_units, is_hourly=is_hourly
-    )
+    if not has_dynamic_overrides:
+        total, tax_rate, tax, grand = await compute_room_charges_for_outlet(
+            session, outlet_id, rate, billable_units, is_hourly=is_hourly
+        )
 
     meal_plan_id = data.get("meal_plan_id")
     meal_items: List[Dict[str, Any]] = []
@@ -1325,7 +1354,10 @@ async def create_reservation(
         201,
         {"reservation_id": res.id, "reservation_code": res.reservation_code, "folio_id": folio.id},
     )
-    await session.commit()
+    if _commit:
+        await session.commit()
+    else:
+        await session.flush()
     return res
 
 
@@ -1358,6 +1390,8 @@ async def check_in_guest(
     room_id: Optional[int] = None,
     actor_role: Optional[str] = None,
     blacklist_override_reason: Optional[str] = None,
+    *,
+    _commit: bool = True,
 ) -> Reservation:
     res = await _load_for_update(session, client_id, outlet_id, reservation_id, load_folios=False)
     if res.status == "CHECKED_IN":
@@ -1414,7 +1448,7 @@ async def check_in_guest(
             grace = int(getattr(outlet_obj, "early_checkin_grace_mins", 60) or 60)
             if local_dt.replace(tzinfo=None) < (std_ci - timedelta(minutes=grace)):
                 early_fee = money(outlet_obj.early_checkin_fee)
-                _, gst_r, early_tax, early_grand = await compute_room_charges_for_outlet(
+                early_sub, gst_r, early_tax, early_grand = await compute_room_charges_for_outlet(
                     session, outlet_id, early_fee, 1
                 )
                 folio_ci = (
@@ -1445,10 +1479,13 @@ async def check_in_guest(
                             posted_at=utc_now(),
                         )
                     )
-                    folio_ci.subtotal = money(folio_ci.subtotal + early_fee)
+                    folio_ci.subtotal = money(folio_ci.subtotal + early_sub)
                     folio_ci.tax_total = money(folio_ci.tax_total + early_tax)
-                    folio_ci.grand_total = money(folio_ci.grand_total + early_grand)
+                    folio_ci.grand_total = max(
+                        ZERO, money(folio_ci.subtotal + folio_ci.tax_total - money(folio_ci.discount_amount))
+                    )
                     folio_ci.balance_due = max(ZERO, money(folio_ci.grand_total - folio_ci.paid_amount))
+                    res.tax_amount = money(folio_ci.tax_total)
                     res.grand_total = folio_ci.grand_total
                     _refresh_folio_status(folio_ci, user_id)
     # Ensure occupied room never appears in Housekeeping cleaning queue until guest checks out
@@ -1474,7 +1511,10 @@ async def check_in_guest(
             new={"guest_id": res.guest_id, "role": actor_role, "stage": "CHECK_IN", "at": utc_now().isoformat()},
             notes=(blacklist_override_reason or "").strip(),
         )
-    await session.commit()
+    if _commit:
+        await session.commit()
+    else:
+        await session.flush()
     return res
 
 
@@ -1484,6 +1524,8 @@ async def check_out_guest(
     outlet_id: int,
     reservation_id: int,
     user_id: Optional[int],
+    *,
+    _commit: bool = True,
 ) -> Reservation:
     """Check-out. Early departure is charged only for nights actually stayed (policy 1); scheduled dates are kept."""
     res = await _load_for_update(session, client_id, outlet_id, reservation_id)
@@ -1505,16 +1547,51 @@ async def check_out_guest(
         if actual_date < res.check_out_date and stayed_nights < scheduled_nights:
             before = _snapshot(res)
             original_total = money(res.grand_total)
-            resolved_tax_rate = await resolve_gst_rate(session, outlet_id, "ROOM_CHARGE", money(res.rate_per_night))
-            tax_inc = await is_outlet_tax_inclusive(session, outlet_id)
-            _apply_room_pricing(
-                res,
-                folio,
-                money(res.rate_per_night),
-                stayed_nights,
-                tax_rate_override=resolved_tax_rate,
-                tax_inclusive=tax_inc,
+            saved_nightly = (
+                (
+                    await session.execute(
+                        select(ReservationNightlyRate)
+                        .where(ReservationNightlyRate.reservation_id == res.id)
+                        .order_by(ReservationNightlyRate.stay_date.asc())
+                    )
+                )
+                .scalars()
+                .all()
             )
+            if saved_nightly:
+                from app.services.operations.pms_extensions_service import compute_nightly_room_charges
+
+                stayed_end = res.check_in_date + timedelta(days=stayed_nights)
+                stayed_list = [(nr.stay_date, money(nr.rate)) for nr in saved_nightly if nr.stay_date < stayed_end]
+                if len(stayed_list) == stayed_nights:
+                    t_sub, t_tr, t_tax, t_grand, t_avg = await compute_nightly_room_charges(
+                        session, outlet_id, stayed_list
+                    )
+                    _apply_exact_room_pricing(res, folio, t_avg, t_sub, t_tr, t_tax, t_grand, stayed_nights)
+                else:
+                    resolved_tax_rate = await resolve_gst_rate(
+                        session, outlet_id, "ROOM_CHARGE", money(res.rate_per_night)
+                    )
+                    tax_inc = await is_outlet_tax_inclusive(session, outlet_id)
+                    _apply_room_pricing(
+                        res,
+                        folio,
+                        money(res.rate_per_night),
+                        stayed_nights,
+                        tax_rate_override=resolved_tax_rate,
+                        tax_inclusive=tax_inc,
+                    )
+            else:
+                resolved_tax_rate = await resolve_gst_rate(session, outlet_id, "ROOM_CHARGE", money(res.rate_per_night))
+                tax_inc = await is_outlet_tax_inclusive(session, outlet_id)
+                _apply_room_pricing(
+                    res,
+                    folio,
+                    money(res.rate_per_night),
+                    stayed_nights,
+                    tax_rate_override=resolved_tax_rate,
+                    tax_inclusive=tax_inc,
+                )
             await _recompute_meal_plan_for_folio(
                 session,
                 client_id,
@@ -1546,16 +1623,72 @@ async def check_out_guest(
         elif actual_date > res.check_out_date and stayed_nights > scheduled_nights:
             before = _snapshot(res)
             original_total = money(res.grand_total)
-            resolved_tax_rate = await resolve_gst_rate(session, outlet_id, "ROOM_CHARGE", money(res.rate_per_night))
-            tax_inc = await is_outlet_tax_inclusive(session, outlet_id)
-            _apply_room_pricing(
-                res,
-                folio,
-                money(res.rate_per_night),
-                stayed_nights,
-                tax_rate_override=resolved_tax_rate,
-                tax_inclusive=tax_inc,
+            saved_nightly = (
+                (
+                    await session.execute(
+                        select(ReservationNightlyRate)
+                        .where(ReservationNightlyRate.reservation_id == res.id)
+                        .order_by(ReservationNightlyRate.stay_date.asc())
+                    )
+                )
+                .scalars()
+                .all()
             )
+            stayed_end = res.check_in_date + timedelta(days=stayed_nights)
+            extra_overrides = (
+                (
+                    await session.execute(
+                        select(CategoryRateOverride).where(
+                            CategoryRateOverride.outlet_id == outlet_id,
+                            CategoryRateOverride.category_id == res.category_id,
+                            CategoryRateOverride.rate_date >= res.check_out_date,
+                            CategoryRateOverride.rate_date < stayed_end,
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            if saved_nightly or extra_overrides:
+                from app.services.operations.pms_extensions_service import (
+                    compute_nightly_room_charges,
+                    resolve_nightly_rates,
+                )
+
+                saved_map = {nr.stay_date: money(nr.rate) for nr in saved_nightly}
+                resolved_all, _ = await resolve_nightly_rates(
+                    session,
+                    outlet_id,
+                    res.category,
+                    res.room,
+                    res.check_in_date,
+                    stayed_end,
+                    res.adults_count,
+                    res.children_count,
+                )
+                fallback_map = dict(resolved_all)
+                stayed_list: List[Tuple[date, Decimal]] = []
+                for offset in range(stayed_nights):
+                    sday = res.check_in_date + timedelta(days=offset)
+                    if sday in saved_map:
+                        stayed_list.append((sday, saved_map[sday]))
+                    elif sday < res.check_out_date:
+                        stayed_list.append((sday, money(res.rate_per_night)))
+                    else:
+                        stayed_list.append((sday, fallback_map.get(sday, money(res.rate_per_night))))
+                t_sub, t_tr, t_tax, t_grand, t_avg = await compute_nightly_room_charges(session, outlet_id, stayed_list)
+                _apply_exact_room_pricing(res, folio, t_avg, t_sub, t_tr, t_tax, t_grand, stayed_nights)
+            else:
+                resolved_tax_rate = await resolve_gst_rate(session, outlet_id, "ROOM_CHARGE", money(res.rate_per_night))
+                tax_inc = await is_outlet_tax_inclusive(session, outlet_id)
+                _apply_room_pricing(
+                    res,
+                    folio,
+                    money(res.rate_per_night),
+                    stayed_nights,
+                    tax_rate_override=resolved_tax_rate,
+                    tax_inclusive=tax_inc,
+                )
             await _recompute_meal_plan_for_folio(
                 session,
                 client_id,
@@ -1598,7 +1731,9 @@ async def check_out_guest(
             grace_co = int(getattr(outlet_co, "late_checkout_grace_mins", 60) or 60)
             if local_co.replace(tzinfo=None) > (std_co + timedelta(minutes=grace_co)):
                 late_fee = money(outlet_co.late_checkout_fee)
-                _, gst_r, late_tax, late_grand = await compute_room_charges_for_outlet(session, outlet_id, late_fee, 1)
+                late_sub, gst_r, late_tax, late_grand = await compute_room_charges_for_outlet(
+                    session, outlet_id, late_fee, 1
+                )
                 session.add(
                     FolioLineItem(
                         client_id=client_id,
@@ -1615,10 +1750,11 @@ async def check_out_guest(
                         posted_at=now,
                     )
                 )
-                folio.subtotal = money(folio.subtotal + late_fee)
+                folio.subtotal = money(folio.subtotal + late_sub)
                 folio.tax_total = money(folio.tax_total + late_tax)
-                folio.grand_total = money(folio.grand_total + late_grand)
+                folio.grand_total = max(ZERO, money(folio.subtotal + folio.tax_total - money(folio.discount_amount)))
                 folio.balance_due = max(ZERO, money(folio.grand_total - folio.paid_amount))
+                res.tax_amount = money(folio.tax_total)
                 res.grand_total = folio.grand_total
 
     if folio:
@@ -1672,7 +1808,10 @@ async def check_out_guest(
             "balance_due": float(folio.balance_due) if folio else 0.0,
         },
     )
-    await session.commit()
+    if _commit:
+        await session.commit()
+    else:
+        await session.flush()
     return res
 
 
@@ -1753,18 +1892,37 @@ async def revert_check_out(
 
     # Restore full scheduled nights tariff if early check-out had shortened billed nights
     if folio and not res.is_hourly_booking:
-        room_item = next((li for li in folio.line_items if li.charge_category == "ROOM_CHARGE"), None)
-        if room_item and int(room_item.quantity) != scheduled_nights:
-            resolved_tax_rate = await resolve_gst_rate(session, outlet_id, "ROOM_CHARGE", money(res.rate_per_night))
-            tax_inc = await is_outlet_tax_inclusive(session, outlet_id)
-            _apply_room_pricing(
-                res,
-                folio,
-                money(res.rate_per_night),
-                scheduled_nights,
-                tax_rate_override=resolved_tax_rate,
-                tax_inclusive=tax_inc,
+        room_items = [li for li in folio.line_items if li.charge_category == "ROOM_CHARGE"]
+        billed_nights = sum(int(li.quantity or 0) for li in room_items)
+        if room_items and billed_nights != scheduled_nights:
+            saved_nightly = (
+                (
+                    await session.execute(
+                        select(ReservationNightlyRate)
+                        .where(ReservationNightlyRate.reservation_id == res.id)
+                        .order_by(ReservationNightlyRate.stay_date.asc())
+                    )
+                )
+                .scalars()
+                .all()
             )
+            if saved_nightly and len(saved_nightly) == scheduled_nights:
+                from app.services.operations.pms_extensions_service import compute_nightly_room_charges
+
+                full_list = [(nr.stay_date, money(nr.rate)) for nr in saved_nightly]
+                t_sub, t_tr, t_tax, t_grand, t_avg = await compute_nightly_room_charges(session, outlet_id, full_list)
+                _apply_exact_room_pricing(res, folio, t_avg, t_sub, t_tr, t_tax, t_grand, scheduled_nights)
+            else:
+                resolved_tax_rate = await resolve_gst_rate(session, outlet_id, "ROOM_CHARGE", money(res.rate_per_night))
+                tax_inc = await is_outlet_tax_inclusive(session, outlet_id)
+                _apply_room_pricing(
+                    res,
+                    folio,
+                    money(res.rate_per_night),
+                    scheduled_nights,
+                    tax_rate_override=resolved_tax_rate,
+                    tax_inclusive=tax_inc,
+                )
             await _recompute_meal_plan_for_folio(session, client_id, outlet_id, user_id, res, folio, res.check_out_date)
         else:
             _refresh_folio_status(folio, user_id)
@@ -2006,6 +2164,8 @@ async def reassign_room(
         old_rate = money(res.rate_per_night)
         res.category_id = target_category.id
         res.category = target_category
+        # Clear stale prior-category nightly overrides so Night Audit & checkout honor the confirmed room change rate
+        await session.execute(delete(ReservationNightlyRate).where(ReservationNightlyRate.reservation_id == res.id))
         folio = _primary_folio(res)
         tax_inc = await is_outlet_tax_inclusive(session, outlet_id)
         if quote["past_nights"] > 0 and folio and folio.status in ("OPEN", "SETTLED"):
@@ -2173,6 +2333,8 @@ async def update_reservation(
     user_id: Optional[int],
     data: Dict[str, Any],
     actor_role: Optional[str] = None,
+    *,
+    _commit: bool = True,
 ) -> Reservation:
     res = await _load_for_update(session, client_id, outlet_id, reservation_id)
     if res.status in TERMINAL_STATUSES:
@@ -2248,8 +2410,10 @@ async def update_reservation(
             if target_room is not None:
                 q = quote_room_change(res, target_room, category)
             else:
-                _, _, _, cur_total = compute_room_charges(res.rate_per_night, billable_units)
-                _, _, _, new_total = compute_room_charges(rate, billable_units)
+                _, _, _, cur_total = await compute_room_charges_for_outlet(
+                    session, outlet_id, money(res.rate_per_night), billable_units
+                )
+                _, _, _, new_total = await compute_room_charges_for_outlet(session, outlet_id, rate, billable_units)
                 q = {
                     "current_category_name": res.category.name if res.category else "",
                     "target_category_name": category.name,
@@ -2404,19 +2568,56 @@ async def update_reservation(
 
     pricing_changed = dates_changed or category_changed or rate != money(res.rate_per_night) or was_hourly != is_hourly
     folio = _primary_folio(res)
-    if pricing_changed:
-        slab_basis = max(rate, money(rate * billable_units)) if is_hourly else rate
-        resolved_tax_rate = await resolve_gst_rate(session, outlet_id, "ROOM_CHARGE", slab_basis)
-        tax_inc = await is_outlet_tax_inclusive(session, outlet_id)
-        _apply_room_pricing(
-            res,
-            folio,
-            rate,
-            billable_units,
-            tax_rate_override=resolved_tax_rate,
-            is_hourly=is_hourly,
-            tax_inclusive=tax_inc,
-        )
+    if pricing_changed or (guests_changed and not is_hourly and explicit_rate is None):
+        dynamic_applied = False
+        if not is_hourly and explicit_rate is None and (dates_changed or category_changed or guests_changed):
+            from app.services.operations.pms_extensions_service import (
+                compute_nightly_room_charges,
+                resolve_nightly_rates,
+            )
+
+            existing_nightly = (
+                await session.execute(
+                    select(ReservationNightlyRate.id).where(ReservationNightlyRate.reservation_id == res.id).limit(1)
+                )
+            ).first() is not None
+            resolved_nights, has_new_overrides = await resolve_nightly_rates(
+                session, outlet_id, category, locked_target_room, new_ci, new_co, adults, children
+            )
+            if existing_nightly or has_new_overrides:
+                await session.execute(
+                    delete(ReservationNightlyRate).where(ReservationNightlyRate.reservation_id == res.id)
+                )
+                if has_new_overrides:
+                    for stay_day, day_rate in resolved_nights:
+                        session.add(
+                            ReservationNightlyRate(
+                                client_id=client_id,
+                                outlet_id=outlet_id,
+                                reservation_id=res.id,
+                                stay_date=stay_day,
+                                rate=day_rate,
+                            )
+                        )
+                t_sub, t_tr, t_tax, t_grand, t_avg = await compute_nightly_room_charges(
+                    session, outlet_id, resolved_nights
+                )
+                rate = t_avg
+                _apply_exact_room_pricing(res, folio, t_avg, t_sub, t_tr, t_tax, t_grand, billable_units)
+                dynamic_applied = True
+        if not dynamic_applied and pricing_changed:
+            slab_basis = max(rate, money(rate * billable_units)) if is_hourly else rate
+            resolved_tax_rate = await resolve_gst_rate(session, outlet_id, "ROOM_CHARGE", slab_basis)
+            tax_inc = await is_outlet_tax_inclusive(session, outlet_id)
+            _apply_room_pricing(
+                res,
+                folio,
+                rate,
+                billable_units,
+                tax_rate_override=resolved_tax_rate,
+                is_hourly=is_hourly,
+                tax_inclusive=tax_inc,
+            )
     if (pricing_changed or guests_changed) and res.meal_plan_id:
         await _recompute_meal_plan_for_folio(session, client_id, outlet_id, user_id, res, folio, new_co)
 
@@ -2429,7 +2630,10 @@ async def update_reservation(
             "new_rate": float(rate),
         }
     _audit(session, client_id, outlet_id, user_id, "UPDATE_RESERVATION", res.id, old=before, new=after)
-    await session.commit()
+    if _commit:
+        await session.commit()
+    else:
+        await session.flush()
     return res
 
 
@@ -2439,7 +2643,17 @@ async def update_reservation(
 
 
 async def _close_unarrived(
-    session, client_id, outlet_id, reservation_id, user_id, actor_role, new_status, reason, retained_fee
+    session,
+    client_id,
+    outlet_id,
+    reservation_id,
+    user_id,
+    actor_role,
+    new_status,
+    reason,
+    retained_fee,
+    *,
+    _commit: bool = True,
 ) -> Reservation:
     res = await _load_for_update(session, client_id, outlet_id, reservation_id)
     action = "cancel" if new_status == "CANCELLED" else "mark as no-show"
@@ -2538,21 +2752,60 @@ async def _close_unarrived(
             "role": actor_role,
         },
     )
-    await session.commit()
+    if _commit:
+        await session.commit()
+    else:
+        await session.flush()
     return res
 
 
 async def cancel_reservation(
-    session, client_id, outlet_id, reservation_id, user_id, actor_role, reason, retained_fee=None
+    session,
+    client_id,
+    outlet_id,
+    reservation_id,
+    user_id,
+    actor_role,
+    reason,
+    retained_fee=None,
+    *,
+    _commit: bool = True,
 ):
     return await _close_unarrived(
-        session, client_id, outlet_id, reservation_id, user_id, actor_role, "CANCELLED", reason, retained_fee
+        session,
+        client_id,
+        outlet_id,
+        reservation_id,
+        user_id,
+        actor_role,
+        "CANCELLED",
+        reason,
+        retained_fee,
+        _commit=_commit,
     )
 
 
 async def mark_no_show(
-    session, client_id, outlet_id, reservation_id, user_id, actor_role, reason=None, retained_fee=None
+    session,
+    client_id,
+    outlet_id,
+    reservation_id,
+    user_id,
+    actor_role,
+    reason=None,
+    retained_fee=None,
+    *,
+    _commit: bool = True,
 ):
     return await _close_unarrived(
-        session, client_id, outlet_id, reservation_id, user_id, actor_role, "NO_SHOW", reason, retained_fee
+        session,
+        client_id,
+        outlet_id,
+        reservation_id,
+        user_id,
+        actor_role,
+        "NO_SHOW",
+        reason,
+        retained_fee,
+        _commit=_commit,
     )

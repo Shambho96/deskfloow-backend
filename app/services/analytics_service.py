@@ -28,15 +28,16 @@ async def get_dashboard_analytics(
     Computes comprehensive, real-time hotel operational & financial analytics for the Dashboard.
     Strictly isolated by client_id and outlet_id.
     """
-    cache_key = f"outlet:{outlet_id}:analytics:{target_date.isoformat()}:{trend_days}"
-    cached = await cache_get_json(cache_key)
-    if isinstance(cached, dict) and int(cached.get("outlet_id", 0)) == int(outlet_id):
-        return cached
-    # 1. Fetch Outlet verification
+    # 1. Verify Outlet belongs to caller's client BEFORE reading Redis cache (prevents cross-tenant cache leak)
     outlet_res = await session.execute(select(Outlet).where(Outlet.id == outlet_id, Outlet.client_id == client_id))
     outlet = outlet_res.scalar_one_or_none()
     if not outlet:
         raise ValueError(f"Outlet #{outlet_id} not found or does not belong to client #{client_id}.")
+
+    cache_key = f"client:{client_id}:outlet:{outlet_id}:analytics:{target_date.isoformat()}:{trend_days}"
+    cached = await cache_get_json(cache_key)
+    if isinstance(cached, dict) and int(cached.get("outlet_id", 0)) == int(outlet_id):
+        return cached
 
     # 2. Fetch all physical active rooms for this outlet
     rooms_stmt = (
@@ -53,12 +54,14 @@ async def get_dashboard_analytics(
     all_rooms = rooms_res.scalars().all()
     total_rooms_count = len(all_rooms)
 
-    # 3. Fetch active OOO maintenance tickets
+    # 3. Fetch active OOO maintenance tickets effective on target_date
     ooo_stmt = select(MaintenanceTicket).where(
         MaintenanceTicket.client_id == client_id,
         MaintenanceTicket.outlet_id == outlet_id,
         MaintenanceTicket.is_room_ooo.is_(True),
-        MaintenanceTicket.status != "RESOLVED",
+        MaintenanceTicket.status.notin_(["RESOLVED", "CANCELLED"]),
+        or_(MaintenanceTicket.blocked_from_date.is_(None), MaintenanceTicket.blocked_from_date <= target_date),
+        or_(MaintenanceTicket.blocked_to_date.is_(None), MaintenanceTicket.blocked_to_date >= target_date),
     )
     ooo_res = await session.execute(ooo_stmt)
     ooo_tickets = ooo_res.scalars().all()
@@ -137,7 +140,7 @@ async def get_dashboard_analytics(
     trend_reservations_stmt = select(Reservation).where(
         Reservation.client_id == client_id,
         Reservation.outlet_id == outlet_id,
-        Reservation.status.not_in(["CANCELLED", "NO_SHOW"]),
+        Reservation.status.not_in(["CANCELLED", "NO_SHOW", "WAITLISTED"]),
         Reservation.check_in_date <= target_date,
         or_(
             Reservation.check_out_date > start_trend_date,
@@ -177,7 +180,7 @@ async def get_dashboard_analytics(
             Reservation.client_id == client_id,
             Reservation.outlet_id == outlet_id,
             Reservation.check_in_date == target_date,
-            Reservation.status != "CANCELLED",
+            Reservation.status.not_in(["CANCELLED", "NO_SHOW", "WAITLISTED"]),
         )
     )
     arrivals_res = await session.execute(arrivals_stmt)
@@ -201,11 +204,16 @@ async def get_dashboard_analytics(
     departures_settled = sum(1 for r in today_departures if r.status == "CHECKED_OUT")
     departures_pending = sum(1 for r in today_departures if r.status == "CHECKED_IN")
 
-    # 10. TrevPAR & Total Line Items Revenue Posted Today
-    folio_items_stmt = select(func.coalesce(func.sum(FolioLineItem.total_amount), 0.0)).where(
-        FolioLineItem.client_id == client_id,
-        FolioLineItem.outlet_id == outlet_id,
-        cast(FolioLineItem.posted_at, Date) == target_date,
+    # 10. TrevPAR & Total Line Items Revenue Posted Today (excluding VOID/CANCELLED folios)
+    folio_items_stmt = (
+        select(func.coalesce(func.sum(FolioLineItem.total_amount), 0.0))
+        .join(GuestFolio, GuestFolio.id == FolioLineItem.folio_id)
+        .where(
+            FolioLineItem.client_id == client_id,
+            FolioLineItem.outlet_id == outlet_id,
+            GuestFolio.status.notin_(["VOID", "CANCELLED"]),
+            cast(FolioLineItem.posted_at, Date) == target_date,
+        )
     )
     folio_items_res = await session.execute(folio_items_stmt)
     total_posted_today = float(folio_items_res.scalar_one_or_none() or 0.0)
@@ -216,7 +224,7 @@ async def get_dashboard_analytics(
     all_active_stmt = select(Reservation).where(
         Reservation.client_id == client_id,
         Reservation.outlet_id == outlet_id,
-        Reservation.status.not_in(["CANCELLED", "NO_SHOW"]),
+        Reservation.status.not_in(["CANCELLED", "NO_SHOW", "WAITLISTED"]),
         or_(
             and_(Reservation.check_in_date <= target_date, Reservation.check_out_date > target_date),
             Reservation.check_in_date == target_date,
@@ -272,7 +280,7 @@ async def get_dashboard_analytics(
 
         if "WALKIN" in src:
             target_chan = "Direct Walk-In"
-        elif any(k in src for k in ["OTA", "BOOKING", "AGODA", "MMT", "MAKEMYTRIP"]):
+        elif any(k in src for k in ["OTA", "BOOKING", "AGODA", "MMT", "MAKEMYTRIP", "GOIBIBO", "AIRBNB"]):
             target_chan = "OTAs (Booking/Agoda)"
         elif any(k in src for k in ["WEB", "WEBSITE", "DIRECT"]):
             target_chan = "Direct Website"
@@ -351,7 +359,7 @@ async def get_dashboard_analytics(
                 special_reqs.append(guest.special_preferences)
 
         vip_status = getattr(guest, "vip_status", "STANDARD") if guest else "STANDARD"
-        is_vip = vip_status in ["VIP", "VVIP"] or len(special_reqs) > 0
+        is_vip = (vip_status and vip_status.upper() != "STANDARD") or len(special_reqs) > 0
 
         if is_vip and guest:
             guest_full_name = f"{guest.first_name} {guest.last_name}".strip()
@@ -390,7 +398,7 @@ async def get_dashboard_analytics(
             .where(
                 Reservation.client_id == client_id,
                 Reservation.outlet_id == outlet_id,
-                Reservation.status.not_in(["CANCELLED", "NO_SHOW"]),
+                Reservation.status.not_in(["CANCELLED", "NO_SHOW", "WAITLISTED"]),
                 Reservation.guest_id.in_(active_guest_ids),
             )
             .group_by(Reservation.guest_id)

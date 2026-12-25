@@ -277,6 +277,11 @@ async def get_team_member_by_id(db: AsyncSession, ctx: UserContext, user_id: Uni
 
     user_obj, assigned_outlets = row
     if ctx.role == "MANAGER":
+        if user_obj.role in ("MANAGER", "OWNER"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Managers can only view Staff members.",
+            )
         caller_outlets = set(int(x) for x in (ctx.allowed_outlets or [ctx.outlet_id]))
         target_outlets = set(int(x) for x in (assigned_outlets or []))
         if not (caller_outlets & target_outlets):
@@ -318,6 +323,12 @@ async def toggle_team_member_status(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Team member with ID '{user_id}' not found.",
+        )
+
+    if target_user.role == "OWNER" or int(target_user.id) == int(ctx.user_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Owner accounts and your own account cannot be deactivated here.",
         )
 
     # Manager cannot modify another Manager or Owner, or Staff outside their outlets
@@ -477,7 +488,7 @@ async def update_team_member(
     # 8. Update Outlet Mappings (if provided)
     updated_outlet_ids = current_assigned_outlets or []
     if req.assigned_outlet_ids is not None:
-        target_outlet_ids = [int(oid) for oid in req.assigned_outlet_ids if str(oid).isdigit()]
+        target_outlet_ids = list(dict.fromkeys(int(oid) for oid in req.assigned_outlet_ids if str(oid).isdigit()))
         if not target_outlet_ids:
             target_outlet_ids = [int(ctx.outlet_id)]
 

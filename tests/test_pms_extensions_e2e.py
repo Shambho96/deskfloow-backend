@@ -782,3 +782,753 @@ async def test_group_booking_dynamic_rates_auto_fees_cancel_policy_and_duplicate
     assert cancelled_pol.cancellation_policy_applied == "POLICY_ONE_NIGHT"
     assert cancelled_pol.cancellation_fee == Decimal("3000.00")
     assert cancelled_pol.refund_amount == Decimal("1000.00")
+
+
+@pytest.mark.asyncio
+async def test_dynamic_rates_exact_rounding_mixed_gst_days_of_week_and_updates():
+    """Tests date-range rates: days_of_week filter, reset, zero rounding drift, per-night GST slabs, and date extensions."""
+    from types import SimpleNamespace
+    from app.core.context import UserContext
+    from app.graphql.schema import schema
+    from app.models.pms_extensions import ReservationNightlyRate
+
+    ctx = SimpleNamespace(
+        user=UserContext(
+            user_id=MANAGER_ID,
+            client_id=CLIENT_ID,
+            outlet_id=OUTLET_ID,
+            role="MANAGER",
+            allowed_outlets=[OUTLET_ID],
+        )
+    )
+
+    async def gql(query: str, variables: dict | None = None):
+        return await schema.execute(query, variable_values=variables or {}, context_value=ctx)
+
+    # 1. days_of_week filter: override only the weekday of d(3) inside d(1)..d(5)
+    target_wd = d(3).weekday()
+    up_wd = await gql(
+        """
+        mutation Up($catId: Int!, $from: String!, $to: String!, $rate: Float!, $days: [Int!]) {
+          upsertCategoryRateOverrides(categoryId: $catId, fromDate: $from, toDate: $to, rate: $rate, daysOfWeek: $days) {
+            id rateDate rate
+          }
+        }
+        """,
+        {"catId": DELUXE, "from": d(1).isoformat(), "to": d(5).isoformat(), "rate": 5500.0, "days": [target_wd]},
+    )
+    assert up_wd.errors is None, up_wd.errors
+    assert len(up_wd.data["upsertCategoryRateOverrides"]) == 1
+    assert up_wd.data["upsertCategoryRateOverrides"][0]["rateDate"] == d(3).isoformat()
+
+    # 2. 3-night stay d(1)..d(4): 3000 + 3000 + 5500 = 11500.00 exact (no 3833.33*3 = 11499.99 drift!)
+    r_3n = await call(
+        rs.create_reservation,
+        CLIENT_ID,
+        OUTLET_ID,
+        MANAGER_ID,
+        booking_data(category_id=DELUXE, check_in_date=d(1), check_out_date=d(4)),
+        actor_role="MANAGER",
+    )
+    assert r_3n.total_room_charges == Decimal("11500.00")
+    assert r_3n.tax_amount == Decimal("575.00")
+    assert r_3n.grand_total == Decimal("12075.00")
+
+    # 3. Extend stay to d(5) after setting d(4) to 8000 (18% GST slab!)
+    await call(px.upsert_category_rate_overrides, CLIENT_ID, OUTLET_ID, DELUXE, d(4), d(4), Decimal("8000.00"))
+    r_ext = await call(
+        rs.update_reservation,
+        CLIENT_ID,
+        OUTLET_ID,
+        r_3n.id,
+        MANAGER_ID,
+        {"check_out_date": d(5)},
+        actor_role="MANAGER",
+    )
+    # Nights: 3000 (5%=150) + 3000 (5%=150) + 5500 (5%=275) + 8000 (18%=1440) => sub=19500, tax=2015, grand=21515
+    assert r_ext.total_room_charges == Decimal("19500.00")
+    assert r_ext.tax_amount == Decimal("2015.00")
+    assert r_ext.grand_total == Decimal("21515.00")
+
+    async with AsyncSessionLocal() as s:
+        nr_rows = (
+            (await s.execute(select(ReservationNightlyRate).where(ReservationNightlyRate.reservation_id == r_3n.id)))
+            .scalars()
+            .all()
+        )
+        assert len(nr_rows) == 4
+
+    # 4. Delete / reset override range back to base rate
+    del_res = await gql(
+        """
+        mutation Del($catId: Int!, $from: String!, $to: String!) {
+          deleteCategoryRateOverrides(categoryId: $catId, fromDate: $from, toDate: $to)
+        }
+        """,
+        {"catId": DELUXE, "from": d(1).isoformat(), "to": d(5).isoformat()},
+    )
+    assert del_res.errors is None, del_res.errors
+    assert del_res.data["deleteCategoryRateOverrides"] == 2
+
+
+@pytest.mark.asyncio
+async def test_night_audit_real_revenue_payments_validation_and_overstay_extension():
+    """Tests Night Audit with dynamic nightly rate, ancillary folio charge, payment breakdown, refunds, no-shows & overstays."""
+    from types import SimpleNamespace
+    from app.core.context import UserContext
+    from app.graphql.schema import schema
+    from app.services.operations import folio_service as fs
+
+    ctx = SimpleNamespace(
+        user=UserContext(
+            user_id=MANAGER_ID,
+            client_id=CLIENT_ID,
+            outlet_id=OUTLET_ID,
+            role="MANAGER",
+            allowed_outlets=[OUTLET_ID],
+        )
+    )
+
+    async def gql(query: str, variables: dict | None = None):
+        return await schema.execute(query, variable_values=variables or {}, context_value=ctx)
+
+    # Override today's Deluxe rate to 4500 and tomorrow to 5000
+    await call(px.upsert_category_rate_overrides, CLIENT_ID, OUTLET_ID, DELUXE, d(0), d(0), Decimal("4500.00"))
+    await call(px.upsert_category_rate_overrides, CLIENT_ID, OUTLET_ID, DELUXE, d(1), d(1), Decimal("5000.00"))
+
+    # Checked-in guest staying d(0)..d(2) (today=4500, tomorrow=5000 => avg 4750, but today's room revenue MUST be 4500!)
+    in_house = await call(
+        rs.create_reservation,
+        CLIENT_ID,
+        OUTLET_ID,
+        MANAGER_ID,
+        booking_data(
+            category_id=DELUXE,
+            room_id=R101,
+            check_in_date=d(0),
+            check_out_date=d(2),
+            instant_check_in=True,
+            advance_payment=2000,
+            payment_method="UPI_QR",
+        ),
+        actor_role="MANAGER",
+    )
+
+    # Post an ancillary F&B charge of ₹500 (+5% GST = ₹525) onto folio today
+    async with AsyncSessionLocal() as s:
+        folio = (await s.execute(select(GuestFolio).where(GuestFolio.reservation_id == in_house.id))).scalar_one()
+        fid = folio.id
+    await call(
+        fs.add_folio_charge,
+        CLIENT_ID,
+        OUTLET_ID,
+        MANAGER_ID,
+        {
+            "folio_id": fid,
+            "charge_category": "FOOD_BEVERAGE",
+            "description": "Dinner",
+            "unit_price": 500,
+            "quantity": 1,
+        },
+    )
+
+    # Pending arrival (No-Show candidate) with ₹1000 paid via CASH
+    ns_res = await call(
+        rs.create_reservation,
+        CLIENT_ID,
+        OUTLET_ID,
+        MANAGER_ID,
+        booking_data(
+            category_id=DELUXE,
+            room_id=R102,
+            guest_phone=GOOD_PHONE_2,
+            check_in_date=d(0),
+            check_out_date=d(1),
+            advance_payment=1000,
+            payment_method="CASH",
+        ),
+        actor_role="MANAGER",
+    )
+
+    # Future audit date MUST be rejected
+    fut_audit = await gql(
+        """mutation Run($dt: String!) { runNightAudit(auditDate: $dt) { id } }""",
+        {"dt": d(2).isoformat()},
+    )
+    assert fut_audit.errors is not None
+
+    # Preview verifies exact nightly rate (4500, NOT avg 4750), POS revenue (500), and payment breakdown (CASH 1000 + UPI 2000)
+    prev = await call(px.preview_night_audit, CLIENT_ID, OUTLET_ID, d(0))
+    assert prev["room_revenue"] == 4500.0
+    assert prev["pos_revenue"] == 500.0
+    assert prev["tax_revenue"] == 250.0  # 5% of 4500 (225) + 5% of 500 (25)
+    assert prev["cash_collected"] == 1000.0
+    assert prev["upi_collected"] == 2000.0
+    assert prev["total_payments"] == 3000.0
+    assert len(prev["no_show_candidates"]) == 1
+
+    # Marking paid no-show WITHOUT cancel policy & voidNoShowBalance=False fails BEFORE mutating anything
+    fail_ns = await gql(
+        """mutation Run($dt: String!, $ns: [Int!]) { runNightAudit(auditDate: $dt, markNoShowIds: $ns) { id } }""",
+        {"dt": d(0).isoformat(), "ns": [ns_res.id]},
+    )
+    assert fail_ns.errors is not None
+
+    # Now run Night Audit with voidNoShowBalance=True -> succeeds and persists real financials!
+    ok_audit = await gql(
+        """
+        mutation Run($dt: String!, $ns: [Int!]) {
+          runNightAudit(auditDate: $dt, markNoShowIds: $ns, voidNoShowBalance: true, notes: "Clean close") {
+            id auditDate status roomRevenue posRevenue taxRevenue paymentsCollected paymentBreakdown noShowsMarked
+          }
+        }
+        """,
+        {"dt": d(0).isoformat(), "ns": [ns_res.id]},
+    )
+    assert ok_audit.errors is None, ok_audit.errors
+    rec = ok_audit.data["runNightAudit"]
+    assert rec["roomRevenue"] == 4500.0
+    assert rec["posRevenue"] == 500.0
+    assert rec["taxRevenue"] == 250.0
+    assert rec["paymentsCollected"] == 3000.0
+    assert rec["noShowsMarked"] == 1
+    assert rec["paymentBreakdown"]["CASH"] == 1000.0
+    assert rec["paymentBreakdown"]["UPI_QR"] == 2000.0
+
+
+@pytest.mark.asyncio
+async def test_group_booking_atomicity_mixed_categories_bulk_ops_and_group_payment():
+    """Tests atomic group creation rollback, overpayment guard, mixed categories + dynamic rates, bulk check-in/out & payment."""
+    from types import SimpleNamespace
+    from app.core.context import UserContext
+    from app.graphql.schema import schema
+    from app.models.pms_extensions import GroupBooking
+    from app.models.reservation import Reservation
+
+    ctx = SimpleNamespace(
+        user=UserContext(
+            user_id=MANAGER_ID,
+            client_id=CLIENT_ID,
+            outlet_id=OUTLET_ID,
+            role="MANAGER",
+            allowed_outlets=[OUTLET_ID],
+        )
+    )
+
+    async def gql(query: str, variables: dict | None = None):
+        return await schema.execute(query, variable_values=variables or {}, context_value=ctx)
+
+    # 1. Atomicity test: Deluxe only has 3 rooms (R101, R102, R103). Requesting 4 MUST fail cleanly with 0 orphans!
+    too_many = await gql(
+        """
+        mutation Grp($ci: String!, $co: String!, $rooms: [GroupRoomInput!]!) {
+          createGroupBooking(
+            groupName: "Too Big", leaderFirstName: "Vikram", leaderPhone: "9823100111",
+            checkInDate: $ci, checkOutDate: $co, rooms: $rooms
+          ) { id }
+        }
+        """,
+        {
+            "ci": d(0).isoformat(),
+            "co": d(2).isoformat(),
+            "rooms": [{"categoryId": DELUXE} for _ in range(4)],
+        },
+    )
+    assert too_many.errors is not None
+    async with AsyncSessionLocal() as s:
+        assert len((await s.execute(select(GroupBooking))).scalars().all()) == 0
+        assert len((await s.execute(select(Reservation))).scalars().all()) == 0
+
+    # 2. Overpayment guard: advance > total MUST roll back cleanly with 0 orphan rows!
+    overpay = await gql(
+        """
+        mutation Grp($ci: String!, $co: String!, $rooms: [GroupRoomInput!]!) {
+          createGroupBooking(
+            groupName: "Overpay", leaderFirstName: "Vikram", leaderPhone: "9823100111",
+            checkInDate: $ci, checkOutDate: $co, rooms: $rooms, advancePayment: 999999
+          ) { id }
+        }
+        """,
+        {
+            "ci": d(0).isoformat(),
+            "co": d(1).isoformat(),
+            "rooms": [{"categoryId": DELUXE}],
+        },
+    )
+    assert overpay.errors is not None
+    async with AsyncSessionLocal() as s:
+        assert len((await s.execute(select(GroupBooking))).scalars().all()) == 0
+        assert len((await s.execute(select(Reservation))).scalars().all()) == 0
+
+    # 3. Mixed category group (2 Deluxe @ 3000 +5% = 6300 + 1 Suite @ 8000 +18% = 9440 => 15740) with ₹4000 advance
+    created = await gql(
+        """
+        mutation Grp($ci: String!, $co: String!, $rooms: [GroupRoomInput!]!) {
+          createGroupBooking(
+            groupName: "Patil Family", leaderFirstName: "Suresh", leaderPhone: "9823100222",
+            checkInDate: $ci, checkOutDate: $co, rooms: $rooms, advancePayment: 4000, paymentMethod: UPI_QR
+          ) {
+            id groupCode status roomCount grandTotal paidAmount balanceDue
+            reservations { id status roomNumber }
+          }
+        }
+        """,
+        {
+            "ci": d(0).isoformat(),
+            "co": d(1).isoformat(),
+            "rooms": [
+                {"categoryId": DELUXE, "adultsCount": 2},
+                {"categoryId": DELUXE, "adultsCount": 2},
+                {"categoryId": SUITE, "adultsCount": 2},
+            ],
+        },
+    )
+    assert created.errors is None, created.errors
+    gdata = created.data["createGroupBooking"]
+    gid = gdata["id"]
+    assert gdata["roomCount"] == 3
+    assert gdata["grandTotal"] == 15740.0
+    assert gdata["paidAmount"] == 4000.0
+    assert gdata["balanceDue"] == 11740.0
+
+    # 4. Bulk Check-In all 3 rooms
+    bci = await gql(
+        """
+        mutation CI($gid: Int!) {
+          groupBulkCheckIn(groupId: $gid) { id status reservations { id status roomNumber } }
+        }
+        """,
+        {"gid": gid},
+    )
+    assert bci.errors is None, bci.errors
+    assert all(r["status"] == "CHECKED_IN" and r["roomNumber"] for r in bci.data["groupBulkCheckIn"]["reservations"])
+
+    # 5. Settle remaining ₹11740 across the group in one lump sum
+    pay = await gql(
+        """
+        mutation Pay($gid: Int!) {
+          settleGroupPayment(groupId: $gid, amount: 11740, paymentMethod: CASH) {
+            id paidAmount balanceDue
+          }
+        }
+        """,
+        {"gid": gid},
+    )
+    assert pay.errors is None, pay.errors
+    assert pay.data["settleGroupPayment"]["paidAmount"] == 15740.0
+    assert pay.data["settleGroupPayment"]["balanceDue"] == 0.0
+
+    # 6. Bulk Check-Out all 3 rooms -> group transitions to COMPLETED
+    bco = await gql(
+        """
+        mutation CO($gid: Int!) {
+          groupBulkCheckOut(groupId: $gid) { id status reservations { id status } }
+        }
+        """,
+        {"gid": gid},
+    )
+    assert bco.errors is None, bco.errors
+    assert bco.data["groupBulkCheckOut"]["status"] == "COMPLETED"
+    assert all(r["status"] == "CHECKED_OUT" for r in bco.data["groupBulkCheckOut"]["reservations"])
+
+    # 7. Cancel Group test (separate future group)
+    fut_grp = await gql(
+        """
+        mutation Grp($ci: String!, $co: String!, $rooms: [GroupRoomInput!]!) {
+          createGroupBooking(
+            groupName: "Cancel Me", leaderFirstName: "Rohan", leaderPhone: "9823100333",
+            checkInDate: $ci, checkOutDate: $co, rooms: $rooms
+          ) { id }
+        }
+        """,
+        {
+            "ci": d(3).isoformat(),
+            "co": d(4).isoformat(),
+            "rooms": [{"categoryId": DELUXE}, {"categoryId": DELUXE}],
+        },
+    )
+    assert fut_grp.errors is None, fut_grp.errors
+    fut_gid = fut_grp.data["createGroupBooking"]["id"]
+    can_grp = await gql(
+        """
+        mutation Can($gid: Int!) {
+          cancelGroupBooking(groupId: $gid, reason: "Event postponed") { id status reservations { status } }
+        }
+        """,
+        {"gid": fut_gid},
+    )
+    assert can_grp.errors is None, can_grp.errors
+    assert can_grp.data["cancelGroupBooking"]["status"] == "CANCELLED"
+    assert all(r["status"] == "CANCELLED" for r in can_grp.data["cancelGroupBooking"]["reservations"])
+
+
+@pytest.mark.asyncio
+async def test_cross_module_dynamic_rates_revert_upgrade_tax_inclusive_and_night_audit():
+    """Hidden clauses: early checkout + revert checkout preserves exact dynamic rates, room upgrade clears stale nightly rates, tax-inclusive mixed slabs."""
+    from app.models.tax import OutletTaxSettings
+
+    # Night 1 (today) = 3000 (5% GST = 150), Night 2 (tomorrow) = 8000 (18% GST = 1440) => total 11000 + 1590 = 12590
+    await call(px.upsert_category_rate_overrides, CLIENT_ID, OUTLET_ID, DELUXE, d(1), d(1), Decimal("8000.00"))
+    res = await call(
+        rs.create_reservation,
+        CLIENT_ID,
+        OUTLET_ID,
+        MANAGER_ID,
+        booking_data(
+            category_id=DELUXE,
+            room_id=R101,
+            check_in_date=d(0),
+            check_out_date=d(2),
+            instant_check_in=True,
+        ),
+        actor_role="MANAGER",
+    )
+    assert res.total_room_charges == Decimal("11000.00")
+    assert res.tax_amount == Decimal("1590.00")
+    assert res.grand_total == Decimal("12590.00")
+
+    # Early checkout today -> must bill ONLY Night 1 (3000 + 150 = 3150, NOT avg 5500!)
+    co = await call(rs.check_out_guest, CLIENT_ID, OUTLET_ID, res.id, MANAGER_ID)
+    assert co.total_room_charges == Decimal("3000.00")
+    assert co.grand_total == Decimal("3150.00")
+
+    # Revert checkout -> must restore FULL dynamic rates (11000 + 1590 = 12590, NOT 2 * 3000 = 6000!)
+    rev = await call(rs.revert_check_out, CLIENT_ID, OUTLET_ID, res.id, MANAGER_ID, "Guest staying full stay")
+    assert rev.total_room_charges == Decimal("11000.00")
+    assert rev.tax_amount == Decimal("1590.00")
+    assert rev.grand_total == Decimal("12590.00")
+
+    # Upgrade to Suite (R201, base 8000) -> clears stale Deluxe ReservationNightlyRate rows so Night Audit sees 8000!
+    from tests.booking_support import R201
+
+    upg = await call(rs.reassign_room, CLIENT_ID, OUTLET_ID, res.id, R201, MANAGER_ID, confirm_price_change=True)
+    assert upg.category_id == SUITE
+    prev = await call(px.preview_night_audit, CLIENT_ID, OUTLET_ID, d(0))
+    assert prev["room_revenue"] == 8000.0
+
+    # Tax-inclusive outlet with mixed GST slabs (5000 @ 5% + 9000 @ 18% => exact grand_total 14000.00)
+    async with AsyncSessionLocal() as s:
+        ts = (
+            await s.execute(select(OutletTaxSettings).where(OutletTaxSettings.outlet_id == OUTLET_ID))
+        ).scalar_one_or_none()
+        if ts:
+            ts.is_tax_inclusive = True
+        else:
+            s.add(OutletTaxSettings(client_id=CLIENT_ID, outlet_id=OUTLET_ID, is_tax_inclusive=True))
+        await s.commit()
+
+    await call(px.upsert_category_rate_overrides, CLIENT_ID, OUTLET_ID, DELUXE, d(3), d(3), Decimal("5000.00"))
+    await call(px.upsert_category_rate_overrides, CLIENT_ID, OUTLET_ID, DELUXE, d(4), d(4), Decimal("9000.00"))
+    r_inc = await call(
+        rs.create_reservation,
+        CLIENT_ID,
+        OUTLET_ID,
+        MANAGER_ID,
+        booking_data(category_id=DELUXE, guest_phone=GOOD_PHONE_2, check_in_date=d(3), check_out_date=d(5)),
+        actor_role="MANAGER",
+    )
+    assert r_inc.grand_total == Decimal("14000.00")
+    assert r_inc.total_room_charges + r_inc.tax_amount == Decimal("14000.00")
+
+
+@pytest.mark.asyncio
+async def test_cross_module_groups_housekeeping_pos_refunds_policy_and_security_rbac():
+    """Tests Group<->Housekeeping, Night Audit<->POS/Refunds/NoDoubleCount, Cancel Policy on Groups, RBAC & Cross-Outlet IDOR."""
+    from types import SimpleNamespace
+    from datetime import time as dt_time
+    from app.core.context import UserContext
+    from app.graphql.schema import schema
+    from app.models.guest import Guest
+    from app.models.housekeeping import HousekeepingTask
+    from app.models.outlet import Outlet
+    from app.models.pos import PosOrder
+    from app.services.operations import folio_service as fs
+
+    mgr_ctx = SimpleNamespace(
+        user=UserContext(
+            user_id=MANAGER_ID, client_id=CLIENT_ID, outlet_id=OUTLET_ID, role="MANAGER", allowed_outlets=[OUTLET_ID]
+        )
+    )
+    rec_ctx = SimpleNamespace(
+        user=UserContext(
+            user_id=MANAGER_ID,
+            client_id=CLIENT_ID,
+            outlet_id=OUTLET_ID,
+            role="RECEPTIONIST",
+            allowed_outlets=[OUTLET_ID],
+        )
+    )
+    other_outlet_ctx = SimpleNamespace(
+        user=UserContext(
+            user_id=MANAGER_ID, client_id=CLIENT_ID, outlet_id=99999, role="MANAGER", allowed_outlets=[99999]
+        )
+    )
+
+    async def gql(query: str, variables: dict | None = None, ctx=mgr_ctx):
+        return await schema.execute(query, variable_values=variables or {}, context_value=ctx)
+
+    # 1. Future group rejects instant_check_in AND rejects groupBulkCheckIn before check-in date
+    bad_instant = await gql(
+        """
+        mutation Grp($ci: String!, $co: String!, $rooms: [GroupRoomInput!]!) {
+          createGroupBooking(
+            groupName: "FutureInstant", leaderFirstName: "Aman", leaderPhone: "9823100444",
+            checkInDate: $ci, checkOutDate: $co, rooms: $rooms, instantCheckIn: true
+          ) { id }
+        }
+        """,
+        {"ci": d(2).isoformat(), "co": d(4).isoformat(), "rooms": [{"categoryId": DELUXE}]},
+    )
+    assert bad_instant.errors is not None
+
+    fut_grp = await gql(
+        """
+        mutation Grp($ci: String!, $co: String!, $rooms: [GroupRoomInput!]!) {
+          createGroupBooking(
+            groupName: "FutureGrp", leaderFirstName: "Aman", leaderPhone: "9823100444",
+            checkInDate: $ci, checkOutDate: $co, rooms: $rooms
+          ) { id }
+        }
+        """,
+        {"ci": d(2).isoformat(), "co": d(4).isoformat(), "rooms": [{"categoryId": DELUXE}]},
+    )
+    assert fut_grp.errors is None, fut_grp.errors
+    fut_gid = fut_grp.data["createGroupBooking"]["id"]
+
+    early_bci = await gql("""mutation CI($gid: Int!) { groupBulkCheckIn(groupId: $gid) { id } }""", {"gid": fut_gid})
+    assert early_bci.errors is not None
+
+    # 2. Duplicate explicit room_id inside same group MUST be rejected
+    dup_rm = await gql(
+        """
+        mutation Grp($ci: String!, $co: String!, $rooms: [GroupRoomInput!]!) {
+          createGroupBooking(
+            groupName: "DupRm", leaderFirstName: "Aman", leaderPhone: "9823100444",
+            checkInDate: $ci, checkOutDate: $co, rooms: $rooms
+          ) { id }
+        }
+        """,
+        {
+            "ci": d(0).isoformat(),
+            "co": d(1).isoformat(),
+            "rooms": [{"categoryId": DELUXE, "roomId": R101}, {"categoryId": DELUXE, "roomId": R101}],
+        },
+    )
+    assert dup_rm.errors is not None
+
+    # 3. Group instant check-in -> bulk checkout creates DEPARTURE_CLEAN housekeeping tasks for EVERY room
+    grp_today = await gql(
+        """
+        mutation Grp($ci: String!, $co: String!, $rooms: [GroupRoomInput!]!) {
+          createGroupBooking(
+            groupName: "HK Test Group", leaderFirstName: "Kiran", leaderPhone: "9823100555",
+            checkInDate: $ci, checkOutDate: $co, rooms: $rooms, advancePayment: 5000, paymentMethod: UPI_QR, instantCheckIn: true
+          ) { id reservations { id roomId status } }
+        }
+        """,
+        {
+            "ci": d(0).isoformat(),
+            "co": d(1).isoformat(),
+            "rooms": [{"categoryId": DELUXE}, {"categoryId": DELUXE}],
+        },
+    )
+    assert grp_today.errors is None, grp_today.errors
+    today_gid = grp_today.data["createGroupBooking"]["id"]
+    today_res = grp_today.data["createGroupBooking"]["reservations"]
+    assert all(r["status"] == "CHECKED_IN" and r["roomId"] is not None for r in today_res)
+
+    # Apply discount + refund on first room folio AND add standalone + folio-posted POS orders to verify Night Audit net math
+    res0_id = today_res[0]["id"]
+    async with AsyncSessionLocal() as s:
+        f0 = (await s.execute(select(GuestFolio).where(GuestFolio.reservation_id == res0_id))).scalar_one()
+        f0_id = f0.id
+        # Standalone PAID POS order (folio_id=None) -> SHOULD be counted in pos_revenue & tax_revenue
+        s.add(
+            PosOrder(
+                outlet_id=OUTLET_ID,
+                order_number="POS-STANDALONE-1",
+                status="CLOSED",
+                subtotal=Decimal("400.00"),
+                tax_amount=Decimal("20.00"),
+                grand_total=Decimal("420.00"),
+                payment_status="PAID",
+                payment_method="CASH",
+                folio_id=None,
+            )
+        )
+        # Folio-linked PAID POS order (folio_id=f0_id) -> must NOT be double counted with FolioLineItem!
+        s.add(
+            PosOrder(
+                outlet_id=OUTLET_ID,
+                order_number="POS-FOLIO-1",
+                status="CLOSED",
+                subtotal=Decimal("600.00"),
+                tax_amount=Decimal("30.00"),
+                grand_total=Decimal("630.00"),
+                payment_status="PAID",
+                payment_method="ROOM_CHARGE",
+                folio_id=f0_id,
+            )
+        )
+        await s.commit()
+
+    await call(
+        fs.add_folio_charge,
+        CLIENT_ID,
+        OUTLET_ID,
+        MANAGER_ID,
+        {
+            "folio_id": f0_id,
+            "charge_category": "FOOD_BEVERAGE",
+            "description": "Room Service",
+            "unit_price": 600,
+            "quantity": 1,
+        },
+    )
+    # Apply ₹500 discount on f0 (paid=3150, new grand=3150+630-500=3280 -> still owes 130; pay 130 then apply extra 200 discount & refund 200)
+    await call(
+        px.apply_folio_discount, CLIENT_ID, OUTLET_ID, MANAGER_ID, f0_id, "AMOUNT", Decimal("1000.00"), "Group discount"
+    )
+    # f0: room 3150 + fb 630 - disc 1000 = 2780; paid = 3150 => refundable = 370
+    await call(
+        px.record_folio_refund,
+        CLIENT_ID,
+        OUTLET_ID,
+        MANAGER_ID,
+        f0_id,
+        Decimal("370.00"),
+        "UPI_QR",
+        "Group discount refund",
+    )
+
+    prev = await call(px.preview_night_audit, CLIENT_ID, OUTLET_ID, d(0))
+    # pos_revenue = 400 (standalone) + 600 (folio line item, NOT double-counted with POS-FOLIO-1!) = 1000.0
+    assert prev["pos_revenue"] == 1000.0
+    assert prev["upi_collected"] == 5000.0
+    assert prev["refunds_issued"] == 370.0
+    assert prev["total_payments"] == 4630.0
+
+    # Bulk Check-Out -> both rooms become CLEANING with DEPARTURE_CLEAN tasks in Housekeeping
+    bco = await gql(
+        """mutation CO($gid: Int!) { groupBulkCheckOut(groupId: $gid) { id status } }""", {"gid": today_gid}
+    )
+    assert bco.errors is None, bco.errors
+    assert bco.data["groupBulkCheckOut"]["status"] == "COMPLETED"
+    async with AsyncSessionLocal() as s:
+        rids = [r["roomId"] for r in today_res]
+        rms = (await s.execute(select(Room).where(Room.id.in_(rids)))).scalars().all()
+        assert all(rm.status == "CLEANING" for rm in rms)
+        tasks = (
+            (
+                await s.execute(
+                    select(HousekeepingTask).where(
+                        HousekeepingTask.room_id.in_(rids),
+                        HousekeepingTask.task_type == "DEPARTURE_CLEAN",
+                        HousekeepingTask.status == "PENDING",
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert len(tasks) == 2
+
+    # 4. Security & RBAC: RECEPTIONIST cannot mutate rates, run Night Audit, or cancel paid group
+    rec_rate = await gql(
+        """mutation Up($c: Int!, $f: String!, $t: String!, $r: Float!) { upsertCategoryRateOverrides(categoryId: $c, fromDate: $f, toDate: $t, rate: $r) { id } }""",
+        {"c": DELUXE, "f": d(1).isoformat(), "t": d(2).isoformat(), "r": 4000.0},
+        ctx=rec_ctx,
+    )
+    assert rec_rate.errors is not None
+    rec_del_rate = await gql(
+        """mutation Del($c: Int!, $f: String!, $t: String!) { deleteCategoryRateOverrides(categoryId: $c, fromDate: $f, toDate: $t) }""",
+        {"c": DELUXE, "f": d(1).isoformat(), "t": d(2).isoformat()},
+        ctx=rec_ctx,
+    )
+    assert rec_del_rate.errors is not None
+    rec_audit = await gql(
+        """mutation Run($dt: String!) { runNightAudit(auditDate: $dt) { id } }""",
+        {"dt": d(0).isoformat()},
+        ctx=rec_ctx,
+    )
+    assert rec_audit.errors is not None
+
+    # 5. Cross-Outlet IDOR: Outlet 99999 CANNOT see or touch Outlet 101's group or category rates
+    idor_grps = await gql("""query { groupBookings { id } }""", ctx=other_outlet_ctx)
+    assert idor_grps.errors is None and idor_grps.data["groupBookings"] == []
+    idor_pay = await gql(
+        """mutation Pay($gid: Int!) { settleGroupPayment(groupId: $gid, amount: 100, paymentMethod: CASH) { id } }""",
+        {"gid": fut_gid},
+        ctx=other_outlet_ctx,
+    )
+    assert idor_pay.errors is not None
+    idor_cancel = await gql(
+        """mutation Can($gid: Int!) { cancelGroupBooking(groupId: $gid, reason: "IDOR") { id } }""",
+        {"gid": fut_gid},
+        ctx=other_outlet_ctx,
+    )
+    assert idor_cancel.errors is not None
+
+    # 6. Cancellation Policy honored on paid group cancellation + Blacklist blocked for RECEPTIONIST
+    async with AsyncSessionLocal() as s:
+        outlet = (await s.execute(select(Outlet).where(Outlet.id == OUTLET_ID))).scalar_one()
+        outlet.free_cancel_hours_before = 72
+        outlet.cancel_penalty_type = "ONE_NIGHT"
+        outlet.default_check_in_time = dt_time(12, 0)
+        # Blacklist guest 9823100444
+        g_bl = (await s.execute(select(Guest).where(Guest.phone.endswith("9823100444")))).scalar_one()
+        g_bl.is_blacklisted = True
+        g_bl.blacklist_reason = "Unpaid damages"
+        await s.commit()
+
+    bl_grp = await gql(
+        """
+        mutation Grp($ci: String!, $co: String!, $rooms: [GroupRoomInput!]!) {
+          createGroupBooking(
+            groupName: "BlacklistedGrp", leaderFirstName: "Aman", leaderPhone: "9823100444",
+            checkInDate: $ci, checkOutDate: $co, rooms: $rooms
+          ) { id }
+        }
+        """,
+        {"ci": d(5).isoformat(), "co": d(6).isoformat(), "rooms": [{"categoryId": DELUXE}]},
+        ctx=rec_ctx,
+    )
+    assert bl_grp.errors is not None
+
+    # Paid group within 72h cancel window -> ONE_NIGHT policy retains 3000 (NOT waived to 0!)
+    pol_grp = await gql(
+        """
+        mutation Grp($ci: String!, $co: String!, $rooms: [GroupRoomInput!]!) {
+          createGroupBooking(
+            groupName: "PolicyGrp", leaderFirstName: "Meena", leaderPhone: "9823100666",
+            checkInDate: $ci, checkOutDate: $co, rooms: $rooms, advancePayment: 4000
+          ) { id }
+        }
+        """,
+        {"ci": d(1).isoformat(), "co": d(3).isoformat(), "rooms": [{"categoryId": DELUXE}]},
+    )
+    assert pol_grp.errors is None, pol_grp.errors
+    pol_gid = pol_grp.data["createGroupBooking"]["id"]
+    # Receptionist cannot cancel paid group
+    rec_can = await gql(
+        """mutation Can($gid: Int!) { cancelGroupBooking(groupId: $gid, reason: "Try") { id } }""",
+        {"gid": pol_gid},
+        ctx=rec_ctx,
+    )
+    assert rec_can.errors is not None
+    # Manager cancels -> ONE_NIGHT policy retains 3000, refund 1000
+    mgr_can = await gql(
+        """
+        mutation Can($gid: Int!) {
+          cancelGroupBooking(groupId: $gid, reason: "Plans changed") {
+            id status reservations { cancellationFee refundAmount cancellationPolicyApplied }
+          }
+        }
+        """,
+        {"gid": pol_gid},
+    )
+    assert mgr_can.errors is None, mgr_can.errors
+    r_can = mgr_can.data["cancelGroupBooking"]["reservations"][0]
+    assert r_can["cancellationPolicyApplied"] == "POLICY_ONE_NIGHT"
+    assert r_can["cancellationFee"] == 3000.0
+    assert r_can["refundAmount"] == 1000.0

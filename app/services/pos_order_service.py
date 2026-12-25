@@ -1,6 +1,7 @@
 from collections import defaultdict
 from datetime import date, datetime, time, timezone
 from decimal import Decimal
+import secrets
 from typing import Any, Dict, List, Optional
 
 from sqlalchemy import and_, case, exists, func, or_, select
@@ -24,7 +25,7 @@ def _utc_now() -> datetime:
 
 def _generate_code(prefix: str) -> str:
     now = _utc_now()
-    return f"{prefix}-{now.strftime('%H%M%S')}-{str(now.microsecond)[:3]}"
+    return f"{prefix}-{now.strftime('%H%M%S')}-{str(now.microsecond)[:3]}{secrets.token_hex(1).upper()}"
 
 
 async def get_pos_orders(
@@ -331,13 +332,21 @@ async def update_pos_kot_status(
 
     order = (await db.execute(select(PosOrder).where(PosOrder.id == kot.order_id))).scalar_one_or_none()
     if order and order.status not in ("BILLED", "CANCELLED"):
+        kot_rank = {"NEW": 0, "IN_PROGRESS": 1, "READY": 2, "DISPATCHED": 3}
         order_status_map = {
             "NEW": "NEW",
             "IN_PROGRESS": "PREPARING",
             "READY": "READY",
             "DISPATCHED": "SERVED",
         }
-        order.status = order_status_map[norm_status]
+        all_kot_statuses = (
+            (await db.execute(select(PosKotTicket.status).where(PosKotTicket.order_id == order.id))).scalars().all()
+        )
+        if all_kot_statuses:
+            least_advanced = min(all_kot_statuses, key=lambda s: kot_rank.get(s, 0))
+            order.status = order_status_map.get(least_advanced, order_status_map[norm_status])
+        else:
+            order.status = order_status_map[norm_status]
 
     await db.commit()
     await broadcast_pos_event(outlet_id, "KOT_UPDATED", {"kotId": int(kot.id), "status": norm_status})
@@ -366,15 +375,21 @@ async def settle_pos_order(
             select(PosOrder)
             .options(selectinload(PosOrder.items))
             .where(PosOrder.id == order_id, PosOrder.outlet_id == outlet_id)
+            .with_for_update()
         )
     ).scalar_one_or_none()
     if not order:
         raise ValueError("POS order not found for this outlet.")
+    if order.status == "CANCELLED":
+        raise ValueError("Cannot settle a cancelled POS order.")
     if order.payment_status in ("PAID", "POSTED_TO_ROOM"):
         return order
 
     disc = max(Decimal("0.00"), Decimal(str(round(discount_amount, 2))))
-    net_total = max(Decimal("0.00"), Decimal(str(order.subtotal)) + Decimal(str(order.tax_amount)) - disc)
+    orig_sub = Decimal(str(order.subtotal))
+    orig_tax = Decimal(str(order.tax_amount))
+    orig_gross = orig_sub + orig_tax
+    net_total = max(Decimal("0.00"), orig_gross - disc)
     order.discount_amount = disc
     order.grand_total = net_total
 
@@ -382,21 +397,35 @@ async def settle_pos_order(
         if not order.reservation_id:
             raise ValueError("Room Folio billing requires a checked-in hotel reservation.")
         folio = (
-            await db.execute(select(GuestFolio).where(GuestFolio.reservation_id == order.reservation_id))
+            await db.execute(
+                select(GuestFolio).where(
+                    GuestFolio.reservation_id == order.reservation_id,
+                    GuestFolio.outlet_id == outlet_id,
+                    GuestFolio.status.notin_(["VOID", "CANCELLED"]),
+                )
+            )
         ).scalar_one_or_none()
         if not folio:
-            raise ValueError("Guest folio not found for this reservation.")
+            raise ValueError("Active guest folio not found for this reservation.")
 
-        taxable_net = max(Decimal("0.00"), Decimal(str(order.subtotal)) - disc)
         if net_total > Decimal("0.00"):
             from app.services.tax_service import is_outlet_tax_inclusive
 
             tax_inclusive = await is_outlet_tax_inclusive(db, outlet_id)
-            eff_tax_rate = (
-                round(float(order.tax_amount) / float(taxable_net) * 100, 2) if taxable_net > Decimal("0.00") else 0.0
-            )
+            if orig_gross > Decimal("0.00") and orig_sub > Decimal("0.00"):
+                ratio = net_total / orig_gross
+                discounted_sub = (orig_sub * ratio).quantize(Decimal("0.01"))
+                if discounted_sub <= Decimal("0.00"):
+                    discounted_sub = net_total
+                    discounted_tax = Decimal("0.00")
+                else:
+                    discounted_tax = max(Decimal("0.00"), net_total - discounted_sub)
+                eff_tax_rate = min(99.99, max(0.0, round(float(discounted_tax / discounted_sub * 100), 2)))
+            else:
+                discounted_sub = net_total
+                eff_tax_rate = 0.0
             # In tax-inclusive mode, add_folio_charge extracts GST from unit_price, so pass gross net_total
-            charge_unit_price = float(net_total) if tax_inclusive else float(taxable_net)
+            charge_unit_price = float(net_total) if tax_inclusive else float(discounted_sub)
             await add_folio_charge(
                 db,
                 int(folio.client_id),
@@ -413,6 +442,7 @@ async def settle_pos_order(
                     "unit_price": charge_unit_price,
                     "tax_rate": eff_tax_rate,
                 },
+                _commit=False,
             )
         order.payment_status = "POSTED_TO_ROOM"
         order.folio_id = folio.id

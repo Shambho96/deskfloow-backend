@@ -214,4 +214,6 @@ class ReportingMutation:
                 dashboard_id=input.dashboard_id,
                 client_id=int(ctx.client_id),
                 ordered_ids=input.ordered_ids,
+                user_id=int(ctx.user_id),
+                is_owner=ctx.is_owner,
             )

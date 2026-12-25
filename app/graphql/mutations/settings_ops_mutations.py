@@ -279,6 +279,10 @@ class SettingsOpsMutation:
 
         async with AsyncSessionLocal() as db:
             for cell in input.cells:
+                if cell.month < 1 or cell.month > 12:
+                    raise ValueError(f"Invalid budget month: {cell.month}. Must be between 1 and 12.")
+                if cell.amount < 0:
+                    raise ValueError("Budget amount cannot be negative.")
                 stmt = pg_insert(HotelBudget).values(
                     client_id=client_id,
                     outlet_id=outlet_id,
@@ -306,7 +310,7 @@ class SettingsOpsMutation:
     async def submit_public_guest_registration(
         self, info: Info, token: str, input: PublicGuestRegistrationInput
     ) -> PublicGuestRegistrationGql:
-        public_token_rate_limiter(info.context.request)
+        await public_token_rate_limiter(info.context.request)
         cleaned = (token or "").strip()
         if not cleaned:
             raise ValueError("Invalid registration link.")
@@ -388,8 +392,17 @@ class SettingsOpsMutation:
         ctx = get_auth_context(info)
         if not ctx.is_manager:
             raise ValueError("Only managers or owners can update booking time and buffer settings.")
+        if not (default_check_in_time or "").strip() or not (default_check_out_time or "").strip():
+            raise ValueError("Check-in and check-out times are required (HH:MM).")
         ci_t = _parse_time_str(default_check_in_time, None)
         co_t = _parse_time_str(default_check_out_time, None)
+        if ci_t is None or co_t is None:
+            raise ValueError("Invalid check-in or check-out time format (expected HH:MM).")
+        if cancel_penalty_type is not None:
+            norm_penalty = cancel_penalty_type.strip().upper()
+            if norm_penalty not in ("NONE", "ONE_NIGHT", "PERCENT", "FIXED"):
+                raise ValueError("Invalid cancellation penalty type. Must be NONE, ONE_NIGHT, PERCENT, or FIXED.")
+            cancel_penalty_type = norm_penalty
         buf = max(0, min(720, int(turnover_buffer_minutes)))
         async with AsyncSessionLocal() as db:
             outlet = (await db.execute(select(Outlet).where(Outlet.id == int(ctx.outlet_id)))).scalar_one_or_none()

@@ -21,6 +21,8 @@ async def settle_folio_payment(
     outlet_id: int,
     user_id: Optional[int],
     data: Dict[str, Any],
+    *,
+    _commit: bool = True,
 ) -> FolioPayment:
     """Records a manually collected payment (partial or full) against an OPEN folio. Never checks the guest out."""
     idempotency_key = data.get("idempotency_key")
@@ -123,7 +125,10 @@ async def settle_folio_payment(
             performed_by_user_id=user_id,
         )
     )
-    await session.commit()
+    if _commit:
+        await session.commit()
+    else:
+        await session.flush()
     return payment
 
 
@@ -133,6 +138,8 @@ async def add_folio_charge(
     outlet_id: int,
     user_id: Optional[int],
     data: Dict[str, Any],
+    *,
+    _commit: bool = True,
 ) -> FolioLineItem:
     """Posts an itemized ancillary or POS charge onto an active guest folio and recalculates totals."""
     category = str(data.get("charge_category") or "FOOD_BEVERAGE").upper()
@@ -183,8 +190,8 @@ async def add_folio_charge(
 
     if res and res.status in ("CANCELLED", "NO_SHOW"):
         raise BookingError(f"Cannot post charges to a {res.status.lower()} reservation.", "INVALID_STATUS")
-    if folio.status == "VOID":
-        raise BookingError("Cannot post charges to a void folio.", "FOLIO_VOID")
+    if folio.status in ("VOID", "CANCELLED"):
+        raise BookingError(f"Cannot post charges to a {folio.status.lower()} folio.", "FOLIO_VOID")
 
     gross_sub = money(unit_price * quantity)
     if tax_inclusive and tax_rate > ZERO:
@@ -247,5 +254,8 @@ async def add_folio_charge(
             performed_by_user_id=user_id,
         )
     )
-    await session.commit()
+    if _commit:
+        await session.commit()
+    else:
+        await session.flush()
     return item

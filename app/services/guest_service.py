@@ -153,7 +153,7 @@ async def get_outlet_guests(
         # and cap paid_amount at folio grand_total so refunded overpayments are not credited as spend.
         folios_by_res: Dict[int, List[GuestFolio]] = {}
         for f in g.folios:
-            if f.outlet_id == outlet_id and f.reservation_id is not None:
+            if f.outlet_id == outlet_id and f.reservation_id is not None and f.status not in ("VOID", "CANCELLED"):
                 folios_by_res.setdefault(int(f.reservation_id), []).append(f)
 
         total_spend = 0.0
@@ -293,7 +293,7 @@ async def get_guest_by_id(
 
     folios_by_res: Dict[int, List[GuestFolio]] = {}
     for f in g.folios:
-        if f.outlet_id == outlet_id and f.reservation_id is not None:
+        if f.outlet_id == outlet_id and f.reservation_id is not None and f.status not in ("VOID", "CANCELLED"):
             folios_by_res.setdefault(int(f.reservation_id), []).append(f)
 
     total_spend = 0.0
@@ -400,9 +400,10 @@ async def get_guest_stay_history(
 
         total_amount = float(r.grand_total or 0.0)
         paid_amount = 0.0
-        if r.folios:
-            paid_amount = sum(float(f.paid_amount or 0.0) for f in r.folios)
-            folios_grand_total = sum(float(f.grand_total or 0.0) for f in r.folios)
+        active_folios = [f for f in (r.folios or []) if f.status not in ("VOID", "CANCELLED")]
+        if active_folios:
+            paid_amount = sum(float(f.paid_amount or 0.0) for f in active_folios)
+            folios_grand_total = sum(float(f.grand_total or 0.0) for f in active_folios)
             if folios_grand_total > 0:
                 total_amount = folios_grand_total
 
@@ -465,6 +466,7 @@ async def get_outlet_crm_stats(
         .where(
             GuestFolio.client_id == client_id,
             GuestFolio.outlet_id == outlet_id,
+            GuestFolio.status.notin_(["VOID", "CANCELLED"]),
             Reservation.outlet_id == outlet_id,
             Reservation.status.in_(["CHECKED_IN", "CHECKED_OUT"]),
         )

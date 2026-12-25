@@ -236,7 +236,7 @@ class PosQuery:
 
     @strawberry.field
     async def guest_qr_menu(self, info: Info, token: str) -> GuestQrMenuGql:
-        public_token_rate_limiter(info.context.request)
+        await public_token_rate_limiter(info.context.request)
         async with AsyncSessionLocal() as db:
             data = await get_guest_qr_menu(db, token)
             cat_names = data["category_names"]

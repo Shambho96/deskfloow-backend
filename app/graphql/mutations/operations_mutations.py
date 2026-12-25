@@ -627,6 +627,7 @@ class OperationsMutation:
         from_date: str,
         to_date: str,
         rate: float,
+        days_of_week: Optional[List[int]] = None,
     ) -> List[CategoryRateOverrideType]:
         from decimal import Decimal
         from app.services.operations.pms_extensions_service import upsert_category_rate_overrides as svc_rates
@@ -643,6 +644,7 @@ class OperationsMutation:
                 require_iso_date(from_date, "from_date"),
                 require_iso_date(to_date, "to_date"),
                 Decimal(str(rate)),
+                days_of_week=days_of_week,
             )
             return [
                 CategoryRateOverrideType(
@@ -656,6 +658,32 @@ class OperationsMutation:
 
     @strawberry.mutation
     @booking_errors
+    async def delete_category_rate_overrides(
+        self,
+        info: Info,
+        category_id: int,
+        from_date: str,
+        to_date: str,
+        days_of_week: Optional[List[int]] = None,
+    ) -> int:
+        from app.services.operations.pms_extensions_service import delete_category_rate_overrides as svc_del_rates
+
+        ctx = get_auth_context(info)
+        if not ctx.is_manager:
+            raise ValueError("Only managers or owners can update dynamic rates.")
+        async with AsyncSessionLocal() as session:
+            return await svc_del_rates(
+                session,
+                ctx.client_id,
+                ctx.outlet_id,
+                category_id,
+                require_iso_date(from_date, "from_date"),
+                require_iso_date(to_date, "to_date"),
+                days_of_week=days_of_week,
+            )
+
+    @strawberry.mutation
+    @booking_errors
     async def run_night_audit(
         self,
         info: Info,
@@ -663,6 +691,7 @@ class OperationsMutation:
         mark_no_show_ids: Optional[List[int]] = None,
         extend_overstay_ids: Optional[List[int]] = None,
         notes: Optional[str] = None,
+        void_no_show_balance: bool = False,
     ) -> NightAuditRecordType:
         from app.services.operations.pms_extensions_service import run_night_audit as svc_night_audit
 
@@ -679,6 +708,7 @@ class OperationsMutation:
                 mark_no_show_ids,
                 extend_overstay_ids,
                 notes,
+                void_no_show_balance=void_no_show_balance,
             )
             return NightAuditRecordType(
                 id=int(a.id),
@@ -688,11 +718,16 @@ class OperationsMutation:
                 total_rooms=int(a.total_rooms),
                 occupancy_pct=float(a.occupancy_pct),
                 room_revenue=float(a.room_revenue),
+                pos_revenue=float(a.pos_revenue or 0),
+                tax_revenue=float(a.tax_revenue or 0),
+                payments_collected=float(a.payments_collected or 0),
+                payment_breakdown=a.payment_breakdown or {},
                 adr=float(a.adr),
                 revpar=float(a.revpar),
                 no_shows_marked=int(a.no_shows_marked),
                 overstays_extended=int(a.overstays_extended),
                 notes=a.notes,
+                completed_at=a.completed_at.isoformat() if a.completed_at else None,
             )
 
     @strawberry.mutation
@@ -706,12 +741,13 @@ class OperationsMutation:
         check_in_date: str,
         check_out_date: str,
         rooms: List[GroupRoomInput],
-        leader_last_name: Optional[str] = "Group",
+        leader_last_name: Optional[str] = None,
         leader_email: Optional[str] = None,
         booking_source: BookingSourceEnum = BookingSourceEnum.DIRECT,
         advance_payment: float = 0.0,
         payment_method: PaymentMethodEnum = PaymentMethodEnum.CASH,
         notes: Optional[str] = None,
+        instant_check_in: bool = False,
     ) -> GroupBookingType:
         from decimal import Decimal
         from app.services.operations.pms_extensions_service import create_group_booking as svc_create_group
@@ -736,6 +772,7 @@ class OperationsMutation:
                     "advance_payment": Decimal(str(advance_payment)),
                     "payment_method": payment_method.value,
                     "notes": notes,
+                    "instant_check_in": instant_check_in,
                     "rooms": [
                         {
                             "category_id": rm.category_id,
@@ -743,6 +780,8 @@ class OperationsMutation:
                             "adults_count": rm.adults_count,
                             "children_count": rm.children_count,
                             "rate_per_night": rm.rate_per_night,
+                            "guest_first_name": rm.guest_first_name,
+                            "guest_last_name": rm.guest_last_name,
                         }
                         for rm in rooms
                     ],
@@ -750,6 +789,7 @@ class OperationsMutation:
                 actor_role=ctx.role,
             )
             g = res["group"]
+            leader = res.get("leader")
             rlist = res["reservations"]
             grand_total = sum(float(r.grand_total or 0) for r in rlist)
             paid_total = sum(float(r.paid_amount or 0) for r in rlist)
@@ -759,9 +799,137 @@ class OperationsMutation:
                 group_name=g.group_name,
                 status=g.status,
                 notes=g.notes,
+                leader_name=f"{leader.first_name} {leader.last_name}".strip() if leader else None,
+                leader_phone=leader.phone if leader else None,
+                check_in_date=check_in_date,
+                check_out_date=check_out_date,
                 room_count=len(rlist),
                 grand_total=grand_total,
                 paid_amount=paid_total,
                 balance_due=max(0.0, grand_total - paid_total),
                 reservations=[map_reservation(r) for r in rlist],
+            )
+
+    @strawberry.mutation
+    @booking_errors
+    async def group_bulk_check_in(self, info: Info, group_id: int) -> GroupBookingType:
+        from app.services.operations.pms_extensions_service import group_bulk_check_in as svc_grp_ci
+        from app.graphql.queries.operations_queries import map_reservation
+
+        ctx = get_auth_context(info)
+        async with AsyncSessionLocal() as session:
+            r = await svc_grp_ci(session, ctx.client_id, ctx.outlet_id, group_id, ctx.user_id, actor_role=ctx.role)
+            return GroupBookingType(
+                id=int(r["group"].id),
+                group_code=r["group"].group_code,
+                group_name=r["group"].group_name,
+                status=r["group"].status,
+                notes=r["group"].notes,
+                leader_name=r.get("leader_name"),
+                leader_phone=r.get("leader_phone"),
+                check_in_date=r.get("check_in_date"),
+                check_out_date=r.get("check_out_date"),
+                room_count=r["room_count"],
+                grand_total=r["grand_total"],
+                paid_amount=r["paid_amount"],
+                balance_due=r["balance_due"],
+                reservations=[map_reservation(res) for res in r["reservations"]],
+            )
+
+    @strawberry.mutation
+    @booking_errors
+    async def group_bulk_check_out(self, info: Info, group_id: int) -> GroupBookingType:
+        from app.services.operations.pms_extensions_service import group_bulk_check_out as svc_grp_co
+        from app.graphql.queries.operations_queries import map_reservation
+
+        ctx = get_auth_context(info)
+        async with AsyncSessionLocal() as session:
+            r = await svc_grp_co(session, ctx.client_id, ctx.outlet_id, group_id, ctx.user_id)
+            return GroupBookingType(
+                id=int(r["group"].id),
+                group_code=r["group"].group_code,
+                group_name=r["group"].group_name,
+                status=r["group"].status,
+                notes=r["group"].notes,
+                leader_name=r.get("leader_name"),
+                leader_phone=r.get("leader_phone"),
+                check_in_date=r.get("check_in_date"),
+                check_out_date=r.get("check_out_date"),
+                room_count=r["room_count"],
+                grand_total=r["grand_total"],
+                paid_amount=r["paid_amount"],
+                balance_due=r["balance_due"],
+                reservations=[map_reservation(res) for res in r["reservations"]],
+            )
+
+    @strawberry.mutation
+    @booking_errors
+    async def settle_group_payment(
+        self,
+        info: Info,
+        group_id: int,
+        amount: float,
+        payment_method: PaymentMethodEnum = PaymentMethodEnum.CASH,
+    ) -> GroupBookingType:
+        from decimal import Decimal
+        from app.services.operations.pms_extensions_service import settle_group_payment as svc_grp_pay
+        from app.graphql.queries.operations_queries import map_reservation
+
+        ctx = get_auth_context(info)
+        async with AsyncSessionLocal() as session:
+            r = await svc_grp_pay(
+                session,
+                ctx.client_id,
+                ctx.outlet_id,
+                group_id,
+                ctx.user_id,
+                Decimal(str(amount)),
+                payment_method.value,
+            )
+            return GroupBookingType(
+                id=int(r["group"].id),
+                group_code=r["group"].group_code,
+                group_name=r["group"].group_name,
+                status=r["group"].status,
+                notes=r["group"].notes,
+                leader_name=r.get("leader_name"),
+                leader_phone=r.get("leader_phone"),
+                check_in_date=r.get("check_in_date"),
+                check_out_date=r.get("check_out_date"),
+                room_count=r["room_count"],
+                grand_total=r["grand_total"],
+                paid_amount=r["paid_amount"],
+                balance_due=r["balance_due"],
+                reservations=[map_reservation(res) for res in r["reservations"]],
+            )
+
+    @strawberry.mutation
+    @booking_errors
+    async def cancel_group_booking(
+        self,
+        info: Info,
+        group_id: int,
+        reason: str,
+    ) -> GroupBookingType:
+        from app.services.operations.pms_extensions_service import cancel_group_booking as svc_grp_cancel
+        from app.graphql.queries.operations_queries import map_reservation
+
+        ctx = get_auth_context(info)
+        async with AsyncSessionLocal() as session:
+            r = await svc_grp_cancel(session, ctx.client_id, ctx.outlet_id, group_id, ctx.user_id, ctx.role, reason)
+            return GroupBookingType(
+                id=int(r["group"].id),
+                group_code=r["group"].group_code,
+                group_name=r["group"].group_name,
+                status=r["group"].status,
+                notes=r["group"].notes,
+                leader_name=r.get("leader_name"),
+                leader_phone=r.get("leader_phone"),
+                check_in_date=r.get("check_in_date"),
+                check_out_date=r.get("check_out_date"),
+                room_count=r["room_count"],
+                grand_total=r["grand_total"],
+                paid_amount=r["paid_amount"],
+                balance_due=r["balance_due"],
+                reservations=[map_reservation(res) for res in r["reservations"]],
             )

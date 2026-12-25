@@ -158,6 +158,7 @@ def map_reservation(res, room_number_override: object = _UNSET) -> ReservationTy
         ),
         is_prepaid_by_ota=bool(getattr(res, "is_prepaid_by_ota", False)),
         guest_name_snapshot=getattr(res, "guest_name_snapshot", None),
+        group_id=int(res.group_id) if getattr(res, "group_id", None) else None,
     )
 
 
@@ -797,14 +798,19 @@ class OperationsQuery:
                 occupied_rooms=data["occupied_rooms"],
                 occupancy_pct=data["occupancy_pct"],
                 room_revenue=data["room_revenue"],
+                pos_revenue=data.get("pos_revenue", 0.0),
+                tax_revenue=data.get("tax_revenue", 0.0),
                 adr=data["adr"],
                 revpar=data["revpar"],
                 open_pos_count=data["open_pos_count"],
                 no_show_candidates=[map_reservation(r) for r in data["no_show_candidates"]],
                 overstays=[map_reservation(r) for r in data["overstays"]],
+                pending_folio_balances=[map_reservation(r) for r in data.get("pending_folio_balances", [])],
                 cash_collected=data.get("cash_collected", 0.0),
                 card_collected=data.get("card_collected", 0.0),
                 upi_collected=data.get("upi_collected", 0.0),
+                bank_transfer_collected=data.get("bank_transfer_collected", 0.0),
+                refunds_issued=data.get("refunds_issued", 0.0),
                 total_payments=data.get("total_payments", 0.0),
             )
 
@@ -824,11 +830,16 @@ class OperationsQuery:
                     total_rooms=int(a.total_rooms),
                     occupancy_pct=float(a.occupancy_pct),
                     room_revenue=float(a.room_revenue),
+                    pos_revenue=float(a.pos_revenue or 0),
+                    tax_revenue=float(a.tax_revenue or 0),
+                    payments_collected=float(a.payments_collected or 0),
+                    payment_breakdown=a.payment_breakdown or {},
                     adr=float(a.adr),
                     revpar=float(a.revpar),
                     no_shows_marked=int(a.no_shows_marked),
                     overstays_extended=int(a.overstays_extended),
                     notes=a.notes,
+                    completed_at=a.completed_at.isoformat() if a.completed_at else None,
                 )
                 for a in rows
             ]
@@ -847,6 +858,10 @@ class OperationsQuery:
                     group_name=r["group"].group_name,
                     status=r["group"].status,
                     notes=r["group"].notes,
+                    leader_name=r.get("leader_name"),
+                    leader_phone=r.get("leader_phone"),
+                    check_in_date=r.get("check_in_date"),
+                    check_out_date=r.get("check_out_date"),
                     room_count=r["room_count"],
                     grand_total=r["grand_total"],
                     paid_amount=r["paid_amount"],

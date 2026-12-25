@@ -12,6 +12,7 @@ from app.db.base import Base
 from app.models import Client, Outlet, User, UserClientOutletMapping
 from app.core.security import hash_password, encrypt_phone, hash_phone_blind
 
+
 @pytest_asyncio.fixture(autouse=True)
 async def setup_test_db():
     """Drops and re-creates in-memory SQLite tables before each test."""
@@ -39,7 +40,7 @@ async def setup_test_db():
             phone_hash=hash_phone_blind("+919900011122"),
             role="OWNER",
             can_login=True,
-            is_active=True
+            is_active=True,
         )
 
         mgr = User(
@@ -52,7 +53,7 @@ async def setup_test_db():
             phone_hash=hash_phone_blind("+919870001111"),
             role="MANAGER",
             can_login=True,
-            is_active=True
+            is_active=True,
         )
 
         staff = User(
@@ -65,7 +66,7 @@ async def setup_test_db():
             phone_hash=hash_phone_blind("+919876543210"),
             role="STAFF",
             can_login=False,
-            is_active=True
+            is_active=True,
         )
 
         session.add_all([owner, mgr, staff])
@@ -78,51 +79,49 @@ async def setup_test_db():
         session.add_all(mappings)
         await session.commit()
 
+
 @pytest.mark.asyncio
 async def test_owner_login_success():
     """Verify OWNER can log in successfully."""
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-        response = await ac.post("/api/v1/auth/login", json={
-            "email": "owner@grandpalace.com",
-            "password": "Owner@123"
-        })
+        response = await ac.post("/api/v1/auth/login", json={"email": "owner@grandpalace.com", "password": "Owner@123"})
         assert response.status_code == 200
         data = response.json()
         assert data["status"] == "success"
         assert data["user"]["role"] == "OWNER"
         assert "access_token" in response.cookies
 
+
 @pytest.mark.asyncio
 async def test_manager_login_success():
     """Verify MANAGER can log in successfully."""
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-        response = await ac.post("/api/v1/auth/login", json={
-            "email": "manager.kolhapur@grandpalace.com",
-            "password": "Manager@123"
-        })
+        response = await ac.post(
+            "/api/v1/auth/login", json={"email": "manager.kolhapur@grandpalace.com", "password": "Manager@123"}
+        )
         assert response.status_code == 200
         data = response.json()
         assert data["status"] == "success"
         assert data["user"]["role"] == "MANAGER"
 
+
 @pytest.mark.asyncio
 async def test_staff_login_blocked():
     """Verify STRICT LOGIN GUARD blocks STAFF accounts with 403 Forbidden."""
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-        response = await ac.post("/api/v1/auth/login", json={
-            "email": "ramesh@grandpalace.com",
-            "password": "StaffNoLoginKey"
-        })
+        response = await ac.post(
+            "/api/v1/auth/login", json={"email": "ramesh@grandpalace.com", "password": "StaffNoLoginKey"}
+        )
         assert response.status_code == 403
         data = response.json()
         assert "Staff accounts are restricted from web dashboard login" in data["detail"]
+
 
 @pytest.mark.asyncio
 async def test_invalid_credentials():
     """Verify wrong password returns 401 Unauthorized."""
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-        response = await ac.post("/api/v1/auth/login", json={
-            "email": "owner@grandpalace.com",
-            "password": "WrongPassword123"
-        })
+        response = await ac.post(
+            "/api/v1/auth/login", json={"email": "owner@grandpalace.com", "password": "WrongPassword123"}
+        )
         assert response.status_code == 401

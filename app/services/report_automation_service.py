@@ -7,6 +7,7 @@ from typing import List, Optional
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.outlet import Outlet
 from app.models.report_automation import ReportAutomation, ReportAutomationLog
 
 VALID_FREQUENCIES = {"DAILY", "WEEKLY", "MONTHLY"}
@@ -75,6 +76,11 @@ async def create_automation(
     whatsapp_enabled: bool = False,
     whatsapp_recipients: Optional[List[str]] = None,
 ) -> ReportAutomation:
+    owned_outlet = (
+        await session.execute(select(Outlet.id).where(Outlet.id == outlet_id, Outlet.client_id == client_id))
+    ).scalar_one_or_none()
+    if not owned_outlet:
+        raise PermissionError(f"Outlet #{outlet_id} does not belong to your organization.")
     item = ReportAutomation(
         client_id=client_id,
         outlet_id=outlet_id,
