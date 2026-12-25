@@ -53,6 +53,12 @@ class GuestFolio(Base):
     )
 
     status: Mapped[str] = mapped_column(String(50), default="OPEN", nullable=False)  # OPEN, SETTLED, VOID
+    folio_type: Mapped[str] = mapped_column(
+        String(30), default="PERSONAL", server_default="PERSONAL", nullable=False
+    )  # PERSONAL, COMPANY
+    company_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    company_gstin: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    discount_reason: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     subtotal: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0.00"), nullable=False)
     discount_amount: Mapped[Decimal] = mapped_column(Numeric(10, 2), default=Decimal("0.00"), nullable=False)
     tax_total: Mapped[Decimal] = mapped_column(Numeric(10, 2), default=Decimal("0.00"), nullable=False)
@@ -121,6 +127,10 @@ class FolioPayment(Base):
     )
 
     amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    transaction_type: Mapped[str] = mapped_column(
+        String(30), default="PAYMENT", server_default="PAYMENT", nullable=False
+    )  # PAYMENT, SECURITY_DEPOSIT, REFUND
+    deposit_status: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)  # HELD, APPLIED, REFUNDED
     payment_method: Mapped[str] = mapped_column(
         String(50), nullable=False
     )  # CASH, CREDIT_CARD, DEBIT_CARD, UPI_QR, BANK_TRANSFER

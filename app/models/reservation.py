@@ -115,6 +115,13 @@ class Reservation(Base):
     )
     meal_charges_total: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0.00"), nullable=False)
     is_shared_booking: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    group_id: Mapped[Optional[int]] = mapped_column(
+        BigInteger, ForeignKey("group_bookings.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    ota_booking_ref: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    ota_commission_pct: Mapped[Optional[Decimal]] = mapped_column(Numeric(5, 2), nullable=True)
+    is_prepaid_by_ota: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    guest_name_snapshot: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
 
     guest: Mapped["Guest"] = relationship("Guest", back_populates="reservations")
     room: Mapped[Optional["Room"]] = relationship("Room")
@@ -132,7 +139,8 @@ class Reservation(Base):
         ),
         CheckConstraint("adults_count >= 1 AND children_count >= 0", name="chk_reservation_guest_counts"),
         CheckConstraint(
-            "status IN ('RESERVED','CHECKED_IN','CHECKED_OUT','CANCELLED','NO_SHOW')", name="chk_reservation_status"
+            "status IN ('RESERVED','CHECKED_IN','CHECKED_OUT','CANCELLED','NO_SHOW','WAITLISTED')",
+            name="chk_reservation_status",
         ),
         Index("ix_res_outlet_dates", "outlet_id", "check_in_date", "check_out_date"),
         Index("ix_res_room_status", "room_id", "status"),
