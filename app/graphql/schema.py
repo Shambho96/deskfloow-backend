@@ -56,7 +56,7 @@ class Mutation(
 
 
 extensions = [GraphQLLoggerExtension, QueryDepthLimiter(max_depth=10)]
-if settings.ENVIRONMENT == "production":
+if settings.ENVIRONMENT.strip().lower() not in ("development", "local", "test"):
     extensions.append(DisableIntrospection())
 
 schema = strawberry.Schema(query=Query, mutation=Mutation, extensions=extensions)

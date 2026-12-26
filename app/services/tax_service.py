@@ -159,6 +159,8 @@ async def resolve_gst_rate(
     unit_amount: Optional[Any] = None,
 ) -> Decimal:
     cat = (charge_category or "MISC").strip().upper()
+    if cat == "OTHER":
+        cat = "MISC"
     amt = money(unit_amount) if unit_amount is not None else None
 
     rules = (

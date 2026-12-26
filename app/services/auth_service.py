@@ -217,11 +217,12 @@ async def refresh_user_session(
 
 def set_auth_cookie(response: Response, token: str, refresh_token: Optional[str] = None) -> None:
     """Sets clean JWT access and optional refresh token in HttpOnly cookies."""
+    is_secure = settings.ENVIRONMENT.strip().lower() not in ("development", "local", "test")
     response.set_cookie(
         key="access_token",
         value=token,
         httponly=True,
-        secure=settings.ENVIRONMENT == "production",
+        secure=is_secure,
         samesite="lax",
         max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
         path="/",
@@ -231,7 +232,7 @@ def set_auth_cookie(response: Response, token: str, refresh_token: Optional[str]
             key="refresh_token",
             value=refresh_token,
             httponly=True,
-            secure=settings.ENVIRONMENT == "production",
+            secure=is_secure,
             samesite="lax",
             max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400,
             path="/",

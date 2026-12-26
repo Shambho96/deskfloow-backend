@@ -159,6 +159,7 @@ class ReservationType:
     ota_commission_pct: Optional[float] = None
     is_prepaid_by_ota: bool = False
     guest_name_snapshot: Optional[str] = None
+    group_id: Optional[int] = None
 
 
 @strawberry.type
@@ -281,6 +282,9 @@ class HousekeepingTaskType:
     notes: Optional[str] = None
     started_at: Optional[str] = None
     completed_at: Optional[str] = None
+    room_status: Optional[str] = None
+    has_arrival_today: bool = False
+    arrival_guest_name: Optional[str] = None
 
 
 @strawberry.type
@@ -472,11 +476,16 @@ class NightAuditRecordType:
     total_rooms: int
     occupancy_pct: float
     room_revenue: float
+    pos_revenue: float = 0.0
+    tax_revenue: float = 0.0
+    payments_collected: float = 0.0
+    payment_breakdown: Optional[JSON] = None
     adr: float
     revpar: float
     no_shows_marked: int
     overstays_extended: int
     notes: Optional[str] = None
+    completed_at: Optional[str] = None
 
 
 @strawberry.type
@@ -487,14 +496,19 @@ class NightAuditPreviewType:
     occupied_rooms: int
     occupancy_pct: float
     room_revenue: float
+    pos_revenue: float = 0.0
+    tax_revenue: float = 0.0
     adr: float
     revpar: float
     open_pos_count: int
     no_show_candidates: List[ReservationType]
     overstays: List[ReservationType]
+    pending_folio_balances: List[ReservationType] = strawberry.field(default_factory=list)
     cash_collected: float = 0.0
     card_collected: float = 0.0
     upi_collected: float = 0.0
+    bank_transfer_collected: float = 0.0
+    refunds_issued: float = 0.0
     total_payments: float = 0.0
 
 
@@ -505,6 +519,8 @@ class GroupRoomInput:
     adults_count: int = 2
     children_count: int = 0
     rate_per_night: Optional[float] = None
+    guest_first_name: Optional[str] = None
+    guest_last_name: Optional[str] = None
 
 
 @strawberry.type
@@ -514,6 +530,10 @@ class GroupBookingType:
     group_name: str
     status: str
     notes: Optional[str] = None
+    leader_name: Optional[str] = None
+    leader_phone: Optional[str] = None
+    check_in_date: Optional[str] = None
+    check_out_date: Optional[str] = None
     room_count: int
     grand_total: float
     paid_amount: float

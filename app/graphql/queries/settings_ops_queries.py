@@ -294,7 +294,7 @@ class SettingsOpsQuery:
 
     @strawberry.field
     async def public_guest_registration(self, info: Info, token: str) -> PublicGuestRegistrationGql:
-        public_token_rate_limiter(info.context.request)
+        await public_token_rate_limiter(info.context.request)
         return await fetch_public_guest_registration(token)
 
     @strawberry.field

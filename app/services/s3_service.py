@@ -83,14 +83,20 @@ def create_pos_menu_image_upload_url(
     }
 
 
-def delete_s3_object_by_url(image_url: str) -> None:
-    """Best-effort deletion of an S3 object under pos-menu/ when replaced or removed."""
+def delete_s3_object_by_url(image_url: str, outlet_id: Optional[int] = None) -> None:
+    """Best-effort deletion of an S3 object scoped strictly to the caller's outlet prefix."""
     if not image_url or not settings.AWS_S3_BUCKET:
         return
     try:
         parsed = urlparse(image_url)
+        expected_base = urlparse(_public_base_url())
+        if parsed.scheme not in ("http", "https") or parsed.netloc != expected_base.netloc:
+            return
         key = parsed.path.lstrip("/")
-        if not key.startswith("pos-menu/"):
+        if ".." in key:
+            return
+        required_prefix = f"pos-menu/outlet-{int(outlet_id)}/" if outlet_id is not None else "pos-menu/"
+        if not key.startswith(required_prefix):
             return
         client = _get_s3_client()
         client.delete_object(Bucket=settings.AWS_S3_BUCKET, Key=key)

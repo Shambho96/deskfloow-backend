@@ -22,12 +22,18 @@ def _is_trusted_proxy_ip(ip_str: str) -> bool:
 def _extract_client_ip(request: Request) -> str:
     direct_ip = request.client.host if request.client and request.client.host else "unknown"
     if _is_trusted_proxy_ip(direct_ip):
+        xff = (request.headers.get("x-forwarded-for") or "").strip()
+        if xff:
+            # Walk rightmost-to-leftmost to pick the last hop appended by our trusted proxy (prevents spoofed leftmost XFF)
+            hops = [part.strip() for part in xff.split(",") if part.strip()]
+            for hop in reversed(hops):
+                if not _is_trusted_proxy_ip(hop):
+                    return hop
+            if hops:
+                return hops[-1]
         real_ip = (request.headers.get("x-real-ip") or "").strip()
         if real_ip:
             return real_ip
-        xff = (request.headers.get("x-forwarded-for") or "").strip()
-        if xff:
-            return xff.split(",")[0].strip() or direct_ip
     return direct_ip
 
 

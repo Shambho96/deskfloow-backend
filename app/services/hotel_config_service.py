@@ -10,7 +10,16 @@ from sqlalchemy import select, delete, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.hotel_config import HotelSpecialRequest, HotelGuestTag
+from app.models.outlet import Outlet
 from app.db.base import Base
+
+
+async def _verify_outlet_ownership(session: AsyncSession, client_id: int, outlet_id: int) -> None:
+    owned = (
+        await session.execute(select(Outlet.id).where(Outlet.id == outlet_id, Outlet.client_id == client_id))
+    ).scalar_one_or_none()
+    if not owned:
+        raise PermissionError(f"Outlet #{outlet_id} does not belong to your organization.")
 
 
 DEFAULT_SPECIAL_REQUESTS = [
@@ -191,6 +200,7 @@ async def save_hotel_special_requests(
     """
     if outlet_id is None:
         raise ValueError("outlet_id is required when saving hotel special requests.")
+    await _verify_outlet_ownership(session, client_id, outlet_id)
 
     # Delete existing requests for this outlet
     del_stmt = delete(HotelSpecialRequest).where(
@@ -262,6 +272,7 @@ async def save_hotel_guest_tags(
     """
     if outlet_id is None:
         raise ValueError("outlet_id is required when saving hotel guest tags.")
+    await _verify_outlet_ownership(session, client_id, outlet_id)
 
     del_stmt = delete(HotelGuestTag).where(
         HotelGuestTag.client_id == client_id,

@@ -31,11 +31,25 @@ def _can_view_dashboard(
 ) -> bool:
     if is_owner or dash.created_by_user_id == user_id:
         return True
+    if _is_user_in_shared_members(dash, user_id):
+        return True
     if dash.visibility == "OUTLET_SHARED":
-        return dash.outlet_id is None or outlet_id is None or dash.outlet_id == outlet_id
-    if dash.visibility == "SPECIFIC_MEMBERS":
-        return _is_user_in_shared_members(dash, user_id)
+        return dash.outlet_id is None or (outlet_id is not None and dash.outlet_id == outlet_id)
     return False
+
+
+async def _verify_client_outlets(session: AsyncSession, client_id: int, outlet_ids: List[int]) -> List[int]:
+    if not outlet_ids:
+        return []
+    unique_ids = list(dict.fromkeys(int(oid) for oid in outlet_ids))
+    owned = (
+        (await session.execute(select(Outlet.id).where(Outlet.client_id == client_id, Outlet.id.in_(unique_ids))))
+        .scalars()
+        .all()
+    )
+    if len(owned) != len(unique_ids):
+        raise PermissionError("One or more selected outlets do not belong to your organization.")
+    return unique_ids
 
 
 async def list_dashboards_for_user(
@@ -141,6 +155,8 @@ async def create_custom_dashboard(
     outlet_id: Optional[int] = None,
 ) -> CustomDashboard:
     """Creates a new dashboard tab."""
+    if outlet_id is not None:
+        await _verify_client_outlets(session, client_id, [outlet_id])
     # Count current dashboards to set display_order scoped to outlet and user
     count_stmt = select(func.count(CustomDashboard.id)).where(
         CustomDashboard.client_id == client_id,
@@ -305,6 +321,12 @@ async def add_report_card(
             "Please create a new dashboard tab to add more charts."
         )
 
+    verified_outlet_ids = (
+        await _verify_client_outlets(session, client_id, outlet_ids)
+        if outlet_ids
+        else ([dash.outlet_id] if dash.outlet_id else [])
+    )
+
     card = CustomReportCard(
         dashboard_id=dashboard_id,
         client_id=client_id,
@@ -317,7 +339,7 @@ async def add_report_card(
         date_from=date_from,
         date_to=date_to,
         selected_metrics=selected_metrics or ["room_revenue"],
-        outlet_ids=outlet_ids or ([dash.outlet_id] if dash.outlet_id else []),
+        outlet_ids=verified_outlet_ids,
         filters=filters or {},
         display_order=current_count,
         card_width=card_width,
@@ -371,7 +393,7 @@ async def update_report_card(
     if selected_metrics is not None:
         card.selected_metrics = selected_metrics
     if outlet_ids is not None:
-        card.outlet_ids = outlet_ids
+        card.outlet_ids = await _verify_client_outlets(session, client_id, outlet_ids)
     if filters is not None:
         card.filters = filters
     if card_width is not None:
@@ -410,10 +432,23 @@ async def reorder_report_cards(
     dashboard_id: int,
     client_id: int,
     ordered_ids: List[int],
+    user_id: Optional[int] = None,
+    is_owner: bool = False,
 ) -> bool:
-    """Updates drag-and-drop sort order for cards inside a dashboard in a single batch query."""
+    """Updates drag-and-drop sort order for cards inside a dashboard after verifying edit permission."""
     if not ordered_ids:
         return True
+    if user_id is not None:
+        dash = await get_dashboard_by_id(session, dashboard_id, client_id, user_id, is_owner)
+        if not is_owner and dash.created_by_user_id != user_id:
+            has_editor = any(
+                isinstance(m, dict)
+                and str(m.get("user_id")) == str(user_id)
+                and str(m.get("role", "")).upper() == "EDITOR"
+                for m in (dash.shared_members or [])
+            )
+            if not has_editor:
+                raise PermissionError("You do not have permission to reorder cards on this dashboard.")
     stmt = select(CustomReportCard).where(
         CustomReportCard.id.in_(ordered_ids),
         CustomReportCard.dashboard_id == dashboard_id,

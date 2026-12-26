@@ -81,7 +81,7 @@ async def create_maintenance_ticket(
         if to_d < from_d:
             raise BookingError("Blocked end date cannot be before start date.", "INVALID_DATES")
 
-        # Check overlapping active reservations (check_in <= to_d and check_out > from_d)
+        # Check overlapping active reservations (including same-day hourly stays)
         conflict = (
             await session.execute(
                 select(Reservation.reservation_code)
@@ -90,7 +90,13 @@ async def create_maintenance_ticket(
                     Reservation.room_id == room_id,
                     Reservation.status.in_(ACTIVE_STAY_STATUSES),
                     Reservation.check_in_date <= to_d,
-                    Reservation.check_out_date > from_d,
+                    or_(
+                        Reservation.check_out_date > from_d,
+                        and_(
+                            Reservation.check_in_date == Reservation.check_out_date,
+                            Reservation.check_in_date >= from_d,
+                        ),
+                    ),
                 )
                 .limit(1)
             )

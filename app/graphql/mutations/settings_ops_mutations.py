@@ -172,13 +172,25 @@ class SettingsOpsMutation:
 
             await db.execute(delete(OutletTaxRule).where(OutletTaxRule.outlet_id == outlet_id))
             new_rules: List[OutletTaxRule] = []
+            seen_slabs = set()
             for item in input.rules:
+                if item.gst_rate < 0 or item.gst_rate > 50:
+                    raise ValueError(f"GST rate ({item.gst_rate}%) must be between 0% and 50%.")
+                cat_upper = item.charge_category.strip().upper()
+                min_amt = Decimal(str(item.min_amount)) if item.min_amount is not None else None
+                max_amt = Decimal(str(item.max_amount)) if item.max_amount is not None else None
+                if min_amt is not None and max_amt is not None and max_amt < min_amt:
+                    raise ValueError(f"Tax slab max amount ({max_amt}) cannot be less than min amount ({min_amt}).")
+                slab_key = (cat_upper, min_amt, max_amt)
+                if slab_key in seen_slabs:
+                    raise ValueError(f"Duplicate tax slab for {cat_upper} ({min_amt} - {max_amt}).")
+                seen_slabs.add(slab_key)
                 rule = OutletTaxRule(
                     client_id=client_id,
                     outlet_id=outlet_id,
-                    charge_category=item.charge_category.strip().upper(),
-                    min_amount=Decimal(str(item.min_amount)) if item.min_amount is not None else None,
-                    max_amount=Decimal(str(item.max_amount)) if item.max_amount is not None else None,
+                    charge_category=cat_upper,
+                    min_amount=min_amt,
+                    max_amount=max_amt,
                     gst_rate=Decimal(str(round(item.gst_rate, 2))),
                     sac_code=(item.sac_code or "").strip() or None,
                     description=(item.description or "").strip() or None,
@@ -267,6 +279,10 @@ class SettingsOpsMutation:
 
         async with AsyncSessionLocal() as db:
             for cell in input.cells:
+                if cell.month < 1 or cell.month > 12:
+                    raise ValueError(f"Invalid budget month: {cell.month}. Must be between 1 and 12.")
+                if cell.amount < 0:
+                    raise ValueError("Budget amount cannot be negative.")
                 stmt = pg_insert(HotelBudget).values(
                     client_id=client_id,
                     outlet_id=outlet_id,
@@ -294,7 +310,7 @@ class SettingsOpsMutation:
     async def submit_public_guest_registration(
         self, info: Info, token: str, input: PublicGuestRegistrationInput
     ) -> PublicGuestRegistrationGql:
-        public_token_rate_limiter(info.context.request)
+        await public_token_rate_limiter(info.context.request)
         cleaned = (token or "").strip()
         if not cleaned:
             raise ValueError("Invalid registration link.")
@@ -376,8 +392,17 @@ class SettingsOpsMutation:
         ctx = get_auth_context(info)
         if not ctx.is_manager:
             raise ValueError("Only managers or owners can update booking time and buffer settings.")
+        if not (default_check_in_time or "").strip() or not (default_check_out_time or "").strip():
+            raise ValueError("Check-in and check-out times are required (HH:MM).")
         ci_t = _parse_time_str(default_check_in_time, None)
         co_t = _parse_time_str(default_check_out_time, None)
+        if ci_t is None or co_t is None:
+            raise ValueError("Invalid check-in or check-out time format (expected HH:MM).")
+        if cancel_penalty_type is not None:
+            norm_penalty = cancel_penalty_type.strip().upper()
+            if norm_penalty not in ("NONE", "ONE_NIGHT", "PERCENT", "FIXED"):
+                raise ValueError("Invalid cancellation penalty type. Must be NONE, ONE_NIGHT, PERCENT, or FIXED.")
+            cancel_penalty_type = norm_penalty
         buf = max(0, min(720, int(turnover_buffer_minutes)))
         async with AsyncSessionLocal() as db:
             outlet = (await db.execute(select(Outlet).where(Outlet.id == int(ctx.outlet_id)))).scalar_one_or_none()

@@ -14,6 +14,7 @@ from app.models.room import Room
 from app.models.reservation import Reservation
 from app.models.folio import GuestFolio, FolioLineItem, FolioPayment
 from app.models.housekeeping import HousekeepingTask, MaintenanceTicket
+from app.services.operations.common import business_today
 
 
 QUALIFYING_STAY_STATUSES = ("RESERVED", "CHECKED_IN", "CHECKED_OUT")
@@ -131,7 +132,7 @@ def resolve_date_range(
     custom_to: Optional[date] = None,
 ) -> Tuple[date, date]:
     """Resolves standard date presets into concrete start and end dates."""
-    today = datetime.utcnow().date()
+    today = business_today()
     p = (preset or "last_30_days").lower()
 
     if p == "today":
@@ -283,9 +284,11 @@ async def execute_custom_report(
             func.sum(FolioLineItem.total_amount).label("total"),
             func.sum(FolioLineItem.tax_amount).label("tax"),
         )
+        .join(GuestFolio, GuestFolio.id == FolioLineItem.folio_id)
         .where(
             FolioLineItem.client_id == client_id,
             FolioLineItem.outlet_id.in_(outlet_ids),
+            GuestFolio.status.notin_(["VOID", "CANCELLED"]),
             func.date(FolioLineItem.posted_at) >= date_from,
             func.date(FolioLineItem.posted_at) <= date_to,
         )
@@ -305,6 +308,7 @@ async def execute_custom_report(
             FolioPayment.client_id == client_id,
             FolioPayment.outlet_id.in_(outlet_ids),
             FolioPayment.status == "SUCCESS",
+            FolioPayment.transaction_type != "REFUND",
             func.date(FolioPayment.payment_date) >= date_from,
             func.date(FolioPayment.payment_date) <= date_to,
         )
@@ -384,6 +388,7 @@ async def execute_custom_report(
             .where(
                 FolioLineItem.client_id == client_id,
                 FolioLineItem.outlet_id.in_(outlet_ids),
+                GuestFolio.status.notin_(["VOID", "CANCELLED"]),
                 func.date(FolioLineItem.posted_at) >= date_from,
                 func.date(FolioLineItem.posted_at) <= date_to,
             )
@@ -581,17 +586,23 @@ async def execute_custom_report(
         if r.check_out_date in day_metrics:
             day_metrics[r.check_out_date]["departures_count"] += 1.0
 
-        # Occupied date range
-        start_d = max(cin_d, date_from)
-        end_d = min(r.check_out_date, date_to)
+        # Occupied date range (include date_to and same-day hourly stays)
         pax = float(int(getattr(r, "adults_count", 1) or 0) + int(getattr(r, "children_count", 0) or 0))
-        curr_d = start_d
-        while curr_d < end_d:
-            if curr_d in day_metrics:
-                day_metrics[curr_d]["occupied_rooms"] += 1.0
-                day_metrics[curr_d]["active_bookings"] += 1.0
-                day_metrics[curr_d]["total_guests_in_house"] += pax
-            curr_d += timedelta(days=1)
+        if cin_d == r.check_out_date:
+            if cin_d in day_metrics:
+                day_metrics[cin_d]["occupied_rooms"] += 1.0
+                day_metrics[cin_d]["active_bookings"] += 1.0
+                day_metrics[cin_d]["total_guests_in_house"] += pax
+        else:
+            start_d = max(cin_d, date_from)
+            end_d = min(r.check_out_date, date_to + timedelta(days=1))
+            curr_d = start_d
+            while curr_d < end_d:
+                if curr_d in day_metrics:
+                    day_metrics[curr_d]["occupied_rooms"] += 1.0
+                    day_metrics[curr_d]["active_bookings"] += 1.0
+                    day_metrics[curr_d]["total_guests_in_house"] += pax
+                curr_d += timedelta(days=1)
 
     # Aggregate housekeeping tasks
     for row in hk_rows:

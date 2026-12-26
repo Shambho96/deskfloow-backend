@@ -150,11 +150,43 @@ async def update_room_category(
     if amenities is not None:
         cat.amenities = ",".join([a.strip() for a in amenities if a.strip()])
     if is_active is not None:
+        if not is_active and cat.is_active:
+            await _assert_category_can_deactivate(db, int(ctx.outlet_id), cat)
         cat.is_active = is_active
 
     await db.commit()
     await db.refresh(cat)
     return cat
+
+
+async def _assert_category_can_deactivate(db: AsyncSession, outlet_id: int, cat: RoomCategory) -> None:
+    room_count_res = await db.execute(
+        select(func.count(Room.id)).where(Room.category_id == cat.id, Room.is_active == True)
+    )
+    room_count = room_count_res.scalar() or 0
+    if room_count > 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f'Cannot delete category "{cat.name}" because {room_count} active room(s) belong to it. Reassign rooms first.',
+        )
+    from app.models.reservation import Reservation
+
+    active_res = (
+        await db.execute(
+            select(Reservation.id)
+            .where(
+                Reservation.outlet_id == outlet_id,
+                Reservation.category_id == cat.id,
+                Reservation.status.in_(("RESERVED", "CHECKED_IN")),
+            )
+            .limit(1)
+        )
+    ).first()
+    if active_res:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f'Cannot deactivate category "{cat.name}" while active reservations exist on it.',
+        )
 
 
 async def delete_room_category(db: AsyncSession, ctx: UserContext, category_id: int) -> Dict[str, Any]:
@@ -167,15 +199,7 @@ async def delete_room_category(db: AsyncSession, ctx: UserContext, category_id: 
             detail=f"Room category with ID {category_id} not found.",
         )
 
-    room_count_res = await db.execute(
-        select(func.count(Room.id)).where(Room.category_id == category_id, Room.is_active == True)
-    )
-    room_count = room_count_res.scalar() or 0
-    if room_count > 0:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f'Cannot delete category "{cat.name}" because {room_count} active room(s) belong to it. Reassign rooms first.',
-        )
+    await _assert_category_can_deactivate(db, int(ctx.outlet_id), cat)
 
     cat.is_active = False
     await db.commit()

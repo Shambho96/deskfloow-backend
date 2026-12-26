@@ -33,17 +33,20 @@ async def _db_keepalive_worker(interval_seconds: int = 240):
         pass
 
 
+_is_non_dev = settings.ENVIRONMENT.strip().lower() not in ("development", "local", "test")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan context manager (startup & shutdown tasks)."""
-    if settings.ENVIRONMENT == "production":
+    if _is_non_dev:
         if (
             settings.JWT_SECRET == "DeskFloow_super_secret_jwt_key_2026_change_in_production"
             or len(settings.JWT_SECRET) < 32
         ):
-            raise RuntimeError("Insecure JWT_SECRET configured for production environment.")
+            raise RuntimeError(f"Insecure JWT_SECRET configured for {settings.ENVIRONMENT} environment.")
         if settings.PII_SECRET_KEY == "c3VwZXJfc2VjcmV0X3BpaV9rZXlfMzJfYnl0ZXNfbG9uZw==":
-            raise RuntimeError("Insecure default PII_SECRET_KEY configured for production environment.")
+            raise RuntimeError(f"Insecure default PII_SECRET_KEY configured for {settings.ENVIRONMENT} environment.")
 
     print(f"[INFO] Starting {settings.APP_NAME} in {settings.ENVIRONMENT} mode...")
     await check_database_connection(abort_on_fail=False)
@@ -70,7 +73,7 @@ async def lifespan(app: FastAPI):
     await close_redis_client()
 
 
-is_prod = settings.ENVIRONMENT == "production"
+is_prod = _is_non_dev
 
 app = FastAPI(
     title=settings.APP_NAME,

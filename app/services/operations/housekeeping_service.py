@@ -4,7 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.models.audit_log import OperationalAuditLog
-from app.models.housekeeping import HousekeepingTask
+from app.models.housekeeping import HousekeepingTask, MaintenanceTicket
 from app.models.reservation import Reservation
 from app.models.room import Room
 from app.services.operations.common import BookingError, ROOM_BLOCKED_STATUSES, utc_now
@@ -194,7 +194,23 @@ async def update_housekeeping_task(
                     .first()
                 )
                 if room and room.status == "CLEANING" and task.task_type not in ("STAYOVER_CLEAN", "TURNDOWN", "DND"):
-                    room.status = "AVAILABLE"
+                    active_ooo = (
+                        await session.execute(
+                            select(MaintenanceTicket.id)
+                            .where(
+                                MaintenanceTicket.client_id == client_id,
+                                MaintenanceTicket.outlet_id == outlet_id,
+                                MaintenanceTicket.room_id == task.room_id,
+                                MaintenanceTicket.is_room_ooo.is_(True),
+                                MaintenanceTicket.status.notin_(["RESOLVED", "CANCELLED"]),
+                            )
+                            .limit(1)
+                        )
+                    ).first()
+                    if active_ooo:
+                        room.status = "MAINTENANCE"
+                    else:
+                        room.status = "AVAILABLE"
 
     await session.commit()
     return task

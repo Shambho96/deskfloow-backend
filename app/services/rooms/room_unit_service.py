@@ -277,31 +277,7 @@ async def update_room(
 
     if status_val is not None:
         s_upper = status_val.upper()
-        if s_upper not in VALID_ROOM_STATUSES:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Invalid room status. Must be one of: {list(VALID_ROOM_STATUSES)}",
-            )
-        if s_upper != "OCCUPIED":
-            from app.models.reservation import Reservation
-
-            has_checked_in = (
-                await db.execute(
-                    select(Reservation.id)
-                    .where(
-                        Reservation.outlet_id == ctx.outlet_id,
-                        Reservation.room_id == room.id,
-                        Reservation.status == "CHECKED_IN",
-                    )
-                    .limit(1)
-                )
-            ).first()
-            if has_checked_in:
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail=f'Cannot change room "{room.room_number}" status to {s_upper} while a guest is CHECKED_IN.',
-                )
-        room.status = s_upper
+        await _apply_room_status_transition(db, ctx, room, s_upper)
 
     if is_active is not None:
         if not is_active and room.is_active:
@@ -353,10 +329,9 @@ async def update_room(
             check_dates = sorted({ci for ci, _ in active_stays})
             peak = 0
             for d in check_dates:
-                cnt = sum(1 for ci, co in active_stays if ci <= d < co)
+                cnt = sum(1 for ci, co in active_stays if (ci <= d < co) or (ci == co == d))
                 if cnt > peak:
                     peak = cnt
-            # Also handle same-day overlap when check_out > check_in is guaranteed
             if peak > next_capacity:
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
@@ -374,22 +349,15 @@ async def update_room(
     return room
 
 
-async def update_room_status(db: AsyncSession, ctx: UserContext, room_id: int, new_status: str) -> Room:
-    ensure_authorized(ctx)
-
-    s_upper = new_status.upper()
+async def _apply_room_status_transition(db: AsyncSession, ctx: UserContext, room: Room, s_upper: str) -> None:
     if s_upper not in VALID_ROOM_STATUSES:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Invalid room status. Must be one of: {list(VALID_ROOM_STATUSES)}",
         )
 
-    room = await db.get(Room, room_id)
-    if not room or room.client_id != int(ctx.client_id) or room.outlet_id != int(ctx.outlet_id):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Room with ID {room_id} not found.",
-        )
+    outlet_id = int(ctx.outlet_id)
+    client_id = int(ctx.client_id)
 
     if s_upper != "OCCUPIED":
         from app.models.reservation import Reservation
@@ -398,7 +366,7 @@ async def update_room_status(db: AsyncSession, ctx: UserContext, room_id: int, n
             await db.execute(
                 select(Reservation.id)
                 .where(
-                    Reservation.outlet_id == ctx.outlet_id,
+                    Reservation.outlet_id == outlet_id,
                     Reservation.room_id == room.id,
                     Reservation.status == "CHECKED_IN",
                 )
@@ -411,7 +379,132 @@ async def update_room_status(db: AsyncSession, ctx: UserContext, room_id: int, n
                 detail=f'Cannot change room "{room.room_number}" status to {s_upper} while a guest is CHECKED_IN.',
             )
 
+    if s_upper == "MAINTENANCE":
+        from app.models.reservation import Reservation
+        from app.services.operations.common import business_today
+
+        has_reserved = (
+            await db.execute(
+                select(Reservation.id)
+                .where(
+                    Reservation.outlet_id == outlet_id,
+                    Reservation.room_id == room.id,
+                    Reservation.status == "RESERVED",
+                    Reservation.check_out_date >= business_today(),
+                )
+                .limit(1)
+            )
+        ).first()
+        if has_reserved:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f'Cannot put room "{room.room_number}" into MAINTENANCE while active reservations exist on it. Reassign or cancel them first.',
+            )
+
+    prev_status = room.status
     room.status = s_upper
+
+    from app.models.housekeeping import HousekeepingTask, MaintenanceTicket
+    from app.services.operations.common import utc_now
+
+    if s_upper == "AVAILABLE":
+        open_tasks = (
+            (
+                await db.execute(
+                    select(HousekeepingTask).where(
+                        HousekeepingTask.client_id == client_id,
+                        HousekeepingTask.outlet_id == outlet_id,
+                        HousekeepingTask.room_id == room.id,
+                        HousekeepingTask.status.in_(("PENDING", "IN_PROGRESS")),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        now_ts = utc_now()
+        for t in open_tasks:
+            t.status = "COMPLETED"
+            t.completed_at = now_ts
+
+        open_tickets = (
+            (
+                await db.execute(
+                    select(MaintenanceTicket).where(
+                        MaintenanceTicket.client_id == client_id,
+                        MaintenanceTicket.outlet_id == outlet_id,
+                        MaintenanceTicket.room_id == room.id,
+                        MaintenanceTicket.status.notin_(["RESOLVED", "CANCELLED"]),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for tk in open_tickets:
+            tk.status = "RESOLVED"
+            tk.resolved_at = now_ts
+    elif s_upper == "CLEANING":
+        if prev_status in ("MAINTENANCE", "OOO"):
+            open_tickets = (
+                (
+                    await db.execute(
+                        select(MaintenanceTicket).where(
+                            MaintenanceTicket.client_id == client_id,
+                            MaintenanceTicket.outlet_id == outlet_id,
+                            MaintenanceTicket.room_id == room.id,
+                            MaintenanceTicket.status.notin_(["RESOLVED", "CANCELLED"]),
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            now_ts = utc_now()
+            for tk in open_tickets:
+                tk.status = "RESOLVED"
+                tk.resolved_at = now_ts
+
+        has_open_task = (
+            await db.execute(
+                select(HousekeepingTask.id)
+                .where(
+                    HousekeepingTask.client_id == client_id,
+                    HousekeepingTask.outlet_id == outlet_id,
+                    HousekeepingTask.room_id == room.id,
+                    HousekeepingTask.status.in_(("PENDING", "IN_PROGRESS")),
+                )
+                .limit(1)
+            )
+        ).first()
+        if not has_open_task:
+            db.add(
+                HousekeepingTask(
+                    client_id=client_id,
+                    outlet_id=outlet_id,
+                    room_id=room.id,
+                    task_type="TURNOVER_CLEAN",
+                    priority="NORMAL",
+                    status="PENDING",
+                    room_status_before="DIRTY",
+                    room_status_after="CLEAN",
+                    notes=f"Marked for cleaning from Rooms setup (Room #{room.room_number})",
+                )
+            )
+
+
+async def update_room_status(db: AsyncSession, ctx: UserContext, room_id: int, new_status: str) -> Room:
+    ensure_authorized(ctx)
+
+    s_upper = new_status.upper()
+    room = await db.get(Room, room_id)
+    if not room or room.client_id != int(ctx.client_id) or room.outlet_id != int(ctx.outlet_id):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Room with ID {room_id} not found.",
+        )
+
+    await _apply_room_status_transition(db, ctx, room, s_upper)
     await db.commit()
     await db.refresh(room)
     return room
