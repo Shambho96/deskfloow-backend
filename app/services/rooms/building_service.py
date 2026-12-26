@@ -192,6 +192,30 @@ async def update_building(
         building.display_order = display_order
 
     if is_active is not None:
+        if not is_active and building.is_active:
+            room_count_res = await db.execute(
+                select(func.count(Room.id))
+                .join(Floor, Room.floor_id == Floor.id)
+                .where(Floor.building_id == building_id, Room.is_active == True)
+            )
+            room_count = room_count_res.scalar() or 0
+            if room_count > 0:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f'Cannot deactivate building "{building.name}" because {room_count} active room(s) reside in it. Move or delete rooms first.',
+                )
+            total_b_res = await db.execute(
+                select(func.count(Building.id)).where(
+                    Building.client_id == ctx.client_id,
+                    Building.outlet_id == ctx.outlet_id,
+                    Building.is_active == True,
+                )
+            )
+            if (total_b_res.scalar() or 0) <= 1:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Cannot deactivate the only building in this property. A hotel must have at least one building.",
+                )
         building.is_active = is_active
 
     await db.commit()

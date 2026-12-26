@@ -276,7 +276,7 @@ class PosMutation:
         items: List[PosOrderLineInput],
         notes: Optional[str] = None,
     ) -> PosOrderGql:
-        public_token_rate_limiter(info.context.request)
+        await public_token_rate_limiter(info.context.request)
         async with AsyncSessionLocal() as db:
             order = await place_guest_qr_order(
                 db=db,
@@ -293,7 +293,7 @@ class PosMutation:
         token: str,
         order_id: int,
     ) -> PosOrderGql:
-        public_token_rate_limiter(info.context.request)
+        await public_token_rate_limiter(info.context.request)
         async with AsyncSessionLocal() as db:
             order = await confirm_guest_qr_order_received(db=db, token=token, order_id=int(order_id))
             return _to_order_gql(order)

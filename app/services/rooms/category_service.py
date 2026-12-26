@@ -17,7 +17,12 @@ async def create_room_category(
     code: Optional[str] = None,
     max_adults: int = 2,
     max_children: int = 1,
+    base_adults: int = 2,
+    max_extra_beds: int = 0,
+    extra_adult_charge: float = 0.0,
+    extra_child_charge: float = 0.0,
     amenities: Optional[List[str]] = None,
+    hourly_rate: Optional[float] = None,
 ) -> RoomCategory:
     ensure_authorized(ctx)
 
@@ -42,6 +47,11 @@ async def create_room_category(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Base price cannot be negative.",
         )
+    if hourly_rate is not None and hourly_rate < 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Hourly rate cannot be negative.",
+        )
 
     new_cat = RoomCategory(
         client_id=ctx.client_id,
@@ -49,8 +59,13 @@ async def create_room_category(
         name=clean_name,
         code=code.strip().upper() if code else None,
         base_price=Decimal(str(base_price)),
+        hourly_rate=Decimal(str(hourly_rate)) if hourly_rate is not None else None,
         max_adults=max_adults,
         max_children=max_children,
+        base_adults=base_adults,
+        max_extra_beds=max_extra_beds,
+        extra_adult_charge=Decimal(str(extra_adult_charge)),
+        extra_child_charge=Decimal(str(extra_child_charge)),
         amenities=amenities_str,
         is_active=True,
     )
@@ -69,8 +84,13 @@ async def update_room_category(
     base_price: Optional[float] = None,
     max_adults: Optional[int] = None,
     max_children: Optional[int] = None,
+    base_adults: Optional[int] = None,
+    max_extra_beds: Optional[int] = None,
+    extra_adult_charge: Optional[float] = None,
+    extra_child_charge: Optional[float] = None,
     amenities: Optional[List[str]] = None,
     is_active: Optional[bool] = None,
+    hourly_rate: Optional[float] = None,
 ) -> RoomCategory:
     ensure_authorized(ctx)
 
@@ -108,18 +128,65 @@ async def update_room_category(
                 detail="Base price cannot be negative.",
             )
         cat.base_price = Decimal(str(base_price))
+    if hourly_rate is not None:
+        if hourly_rate < 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Hourly rate cannot be negative.",
+            )
+        cat.hourly_rate = Decimal(str(hourly_rate))
     if max_adults is not None:
         cat.max_adults = max_adults
     if max_children is not None:
         cat.max_children = max_children
+    if base_adults is not None:
+        cat.base_adults = base_adults
+    if max_extra_beds is not None:
+        cat.max_extra_beds = max_extra_beds
+    if extra_adult_charge is not None:
+        cat.extra_adult_charge = Decimal(str(extra_adult_charge))
+    if extra_child_charge is not None:
+        cat.extra_child_charge = Decimal(str(extra_child_charge))
     if amenities is not None:
         cat.amenities = ",".join([a.strip() for a in amenities if a.strip()])
     if is_active is not None:
+        if not is_active and cat.is_active:
+            await _assert_category_can_deactivate(db, int(ctx.outlet_id), cat)
         cat.is_active = is_active
 
     await db.commit()
     await db.refresh(cat)
     return cat
+
+
+async def _assert_category_can_deactivate(db: AsyncSession, outlet_id: int, cat: RoomCategory) -> None:
+    room_count_res = await db.execute(
+        select(func.count(Room.id)).where(Room.category_id == cat.id, Room.is_active == True)
+    )
+    room_count = room_count_res.scalar() or 0
+    if room_count > 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f'Cannot delete category "{cat.name}" because {room_count} active room(s) belong to it. Reassign rooms first.',
+        )
+    from app.models.reservation import Reservation
+
+    active_res = (
+        await db.execute(
+            select(Reservation.id)
+            .where(
+                Reservation.outlet_id == outlet_id,
+                Reservation.category_id == cat.id,
+                Reservation.status.in_(("RESERVED", "CHECKED_IN")),
+            )
+            .limit(1)
+        )
+    ).first()
+    if active_res:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f'Cannot deactivate category "{cat.name}" while active reservations exist on it.',
+        )
 
 
 async def delete_room_category(db: AsyncSession, ctx: UserContext, category_id: int) -> Dict[str, Any]:
@@ -132,15 +199,7 @@ async def delete_room_category(db: AsyncSession, ctx: UserContext, category_id: 
             detail=f"Room category with ID {category_id} not found.",
         )
 
-    room_count_res = await db.execute(
-        select(func.count(Room.id)).where(Room.category_id == category_id, Room.is_active == True)
-    )
-    room_count = room_count_res.scalar() or 0
-    if room_count > 0:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f'Cannot delete category "{cat.name}" because {room_count} active room(s) belong to it. Reassign rooms first.',
-        )
+    await _assert_category_can_deactivate(db, int(ctx.outlet_id), cat)
 
     cat.is_active = False
     await db.commit()

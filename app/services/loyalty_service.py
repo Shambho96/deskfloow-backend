@@ -125,6 +125,12 @@ async def save_loyalty_tiers(
         min_spend = Decimal(str(item.get("min_spend") or 0.0))
         min_stays = int(item.get("min_stays") or 0)
         discount = Decimal(str(item.get("discount_percent") or 0.0))
+        if min_spend < Decimal("0.00"):
+            raise ValueError("Minimum spend cannot be negative.")
+        if min_stays < 0:
+            raise ValueError("Minimum stays cannot be negative.")
+        if discount < Decimal("0.00") or discount > Decimal("100.00"):
+            raise ValueError("Discount percentage must be between 0 and 100.")
         perks = item.get("perks") if isinstance(item.get("perks"), list) else []
 
         tier = LoyaltyTier(
@@ -164,10 +170,14 @@ def resolve_guest_tier(spend: float, stays: int, tiers: List[LoyaltyTier]) -> Lo
             display_order=0,
         )
 
-    # Sort descending by min_spend
-    sorted_tiers = sorted(tiers, key=lambda t: float(t.min_spend), reverse=True)
+    # Sort descending by display_order then min_spend/min_stays so highest qualified tier wins
+    sorted_tiers = sorted(
+        tiers,
+        key=lambda t: (int(t.display_order or 0), float(t.min_spend), int(t.min_stays or 0)),
+        reverse=True,
+    )
     for tier in sorted_tiers:
-        if spend >= float(tier.min_spend):
+        if spend >= float(tier.min_spend) and stays >= int(tier.min_stays or 0):
             return tier
 
     # Fallback to lowest tier

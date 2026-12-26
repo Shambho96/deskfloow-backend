@@ -12,6 +12,13 @@ from app.models.reservation import Reservation
 from app.models.folio import GuestFolio, FolioLineItem, FolioPayment
 from app.models.idempotency import IdempotencyKey
 from app.models.housekeeping import HousekeepingTask, MaintenanceTicket
+from app.models.pms_extensions import (
+    CategoryRateOverride,
+    GroupBooking,
+    NightAudit,
+    ReservationGuest,
+    ReservationNightlyRate,
+)
 from app.models.audit_log import OperationalAuditLog
 from app.models.loyalty import LoyaltyTier
 from app.models.reporting import CustomDashboard, CustomReportCard
@@ -49,6 +56,11 @@ __all__ = [
     "IdempotencyKey",
     "HousekeepingTask",
     "MaintenanceTicket",
+    "GroupBooking",
+    "ReservationGuest",
+    "CategoryRateOverride",
+    "ReservationNightlyRate",
+    "NightAudit",
     "OperationalAuditLog",
     "LoyaltyTier",
     "CustomDashboard",

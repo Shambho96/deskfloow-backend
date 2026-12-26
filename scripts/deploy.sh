@@ -116,14 +116,21 @@ docker compose \
     pull
 
 # ----------------------------------------
-# Run Alembic Database Migrations (if applicable)
+# Run Alembic Database Migrations (fail-fast on error)
 # ----------------------------------------
 echo "Running database migrations..."
 docker compose \
     -f "$COMPOSE_FILE" \
     --env-file "$PROJECT_DIR/deploy.env" \
     -p "$PROJECT_NAME" \
-    run --rm app alembic upgrade head || echo "Database migration step completed or bypassed."
+    run --rm app alembic upgrade head
+
+echo "Current Alembic revision:"
+docker compose \
+    -f "$COMPOSE_FILE" \
+    --env-file "$PROJECT_DIR/deploy.env" \
+    -p "$PROJECT_NAME" \
+    run --rm app alembic current
 
 # ----------------------------------------
 # Start / Restart Containers

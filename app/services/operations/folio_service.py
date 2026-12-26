@@ -12,7 +12,7 @@ from app.services.operations.common import BookingError, ZERO, generate_random_c
 
 # Manual payment recording only: staff collect money outside the PMS and record method + amount.
 VALID_PAYMENT_METHODS = ("CASH", "UPI_QR", "CREDIT_CARD", "DEBIT_CARD", "BANK_TRANSFER")
-VALID_CHARGE_CATEGORIES = ("FOOD_BEVERAGE", "MINIBAR", "LAUNDRY", "SPA", "ROOM_CHARGE", "OTHER")
+VALID_CHARGE_CATEGORIES = ("FOOD_BEVERAGE", "MINIBAR", "LAUNDRY", "SPA", "ROOM_CHARGE", "MISC", "OTHER")
 
 
 async def settle_folio_payment(
@@ -21,6 +21,8 @@ async def settle_folio_payment(
     outlet_id: int,
     user_id: Optional[int],
     data: Dict[str, Any],
+    *,
+    _commit: bool = True,
 ) -> FolioPayment:
     """Records a manually collected payment (partial or full) against an OPEN folio. Never checks the guest out."""
     idempotency_key = data.get("idempotency_key")
@@ -123,7 +125,10 @@ async def settle_folio_payment(
             performed_by_user_id=user_id,
         )
     )
-    await session.commit()
+    if _commit:
+        await session.commit()
+    else:
+        await session.flush()
     return payment
 
 
@@ -133,6 +138,8 @@ async def add_folio_charge(
     outlet_id: int,
     user_id: Optional[int],
     data: Dict[str, Any],
+    *,
+    _commit: bool = True,
 ) -> FolioLineItem:
     """Posts an itemized ancillary or POS charge onto an active guest folio and recalculates totals."""
     category = str(data.get("charge_category") or "FOOD_BEVERAGE").upper()
@@ -164,10 +171,11 @@ async def add_folio_charge(
     if not folio_row or folio_row.client_id != client_id or folio_row.outlet_id != outlet_id:
         raise BookingError("Folio not found.", "FOLIO_NOT_FOUND")
 
-    if explicit_tax is None:
-        from app.services.tax_service import resolve_gst_rate
+    from app.services.tax_service import is_outlet_tax_inclusive, resolve_gst_rate
 
+    if explicit_tax is None:
         tax_rate = await resolve_gst_rate(session, int(folio_row.outlet_id), category, unit_price)
+    tax_inclusive = await is_outlet_tax_inclusive(session, int(folio_row.outlet_id))
 
     res = (
         (await session.execute(select(Reservation).where(Reservation.id == folio_row.reservation_id).with_for_update()))
@@ -182,12 +190,18 @@ async def add_folio_charge(
 
     if res and res.status in ("CANCELLED", "NO_SHOW"):
         raise BookingError(f"Cannot post charges to a {res.status.lower()} reservation.", "INVALID_STATUS")
-    if folio.status == "VOID":
-        raise BookingError("Cannot post charges to a void folio.", "FOLIO_VOID")
+    if folio.status in ("VOID", "CANCELLED"):
+        raise BookingError(f"Cannot post charges to a {folio.status.lower()} folio.", "FOLIO_VOID")
 
-    line_sub = money(unit_price * quantity)
-    tax_amount = money(line_sub * tax_rate / Decimal("100"))
-    total_amount = money(line_sub + tax_amount)
+    gross_sub = money(unit_price * quantity)
+    if tax_inclusive and tax_rate > ZERO:
+        line_sub = money(gross_sub * Decimal("100") / (Decimal("100") + tax_rate))
+        tax_amount = money(gross_sub - line_sub)
+        total_amount = gross_sub
+    else:
+        line_sub = gross_sub
+        tax_amount = money(line_sub * tax_rate / Decimal("100"))
+        total_amount = money(line_sub + tax_amount)
     service_ref_id = str(data.get("service_ref_id") or "").strip() or None
 
     item = FolioLineItem(
@@ -240,5 +254,8 @@ async def add_folio_charge(
             performed_by_user_id=user_id,
         )
     )
-    await session.commit()
+    if _commit:
+        await session.commit()
+    else:
+        await session.flush()
     return item

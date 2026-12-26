@@ -13,6 +13,7 @@ from app.models.meal_plan import MealPlan, MealPlanRule
 from app.models.reservation import Reservation
 from app.models.room import Room
 from app.models.room_category import RoomCategory
+from app.models.user import User
 
 
 def _fmt_money(val: Any) -> str:
@@ -419,6 +420,8 @@ async def run_standard_report(
             .join(Guest, Guest.id == GuestFolio.guest_id)
             .where(
                 FolioPayment.outlet_id == outlet_id,
+                FolioPayment.status == "SUCCESS",
+                FolioPayment.transaction_type != "REFUND",
                 FolioPayment.payment_date >= start_dt,
                 FolioPayment.payment_date < end_dt,
             )
@@ -432,7 +435,7 @@ async def run_standard_report(
             rows.append(
                 [
                     pay.payment_date.strftime("%Y-%m-%d %H:%M"),
-                    pay.receipt_number,
+                    pay.receipt_number or "—",
                     fol_num,
                     f"{fn} {ln}".strip(),
                     pay.payment_method,
@@ -448,6 +451,7 @@ async def run_standard_report(
             .join(GuestFolio, GuestFolio.id == FolioLineItem.folio_id)
             .where(
                 FolioLineItem.outlet_id == outlet_id,
+                GuestFolio.status.notin_(["VOID", "CANCELLED"]),
                 FolioLineItem.posted_at >= start_dt,
                 FolioLineItem.posted_at < end_dt,
             )
@@ -456,6 +460,7 @@ async def run_standard_report(
         total_gross = Decimal("0.00")
         for li, fol_num in (await db.execute(stmt)).all():
             total_gross += Decimal(str(li.total_amount))
+            net_amt = Decimal(str(li.total_amount)) - Decimal(str(li.tax_amount))
             rows.append(
                 [
                     li.posted_at.strftime("%Y-%m-%d %H:%M"),
@@ -463,7 +468,7 @@ async def run_standard_report(
                     li.charge_category,
                     li.description,
                     str(li.quantity),
-                    _fmt_money(Decimal(str(li.unit_price)) * li.quantity),
+                    _fmt_money(net_amt),
                     _fmt_money(li.tax_amount),
                     _fmt_money(li.total_amount),
                 ]
@@ -480,7 +485,7 @@ async def run_standard_report(
             .where(
                 GuestFolio.outlet_id == outlet_id,
                 GuestFolio.balance_due > 0,
-                GuestFolio.status != "VOID",
+                GuestFolio.status.notin_(["VOID", "CANCELLED"]),
             )
             .order_by(GuestFolio.balance_due.desc())
         )
@@ -520,6 +525,7 @@ async def run_standard_report(
             .join(Guest, Guest.id == GuestFolio.guest_id)
             .where(
                 FolioLineItem.outlet_id == outlet_id,
+                GuestFolio.status.notin_(["VOID", "CANCELLED"]),
                 FolioLineItem.posted_at >= start_dt,
                 FolioLineItem.posted_at < end_dt,
             )
@@ -528,8 +534,8 @@ async def run_standard_report(
         tot_taxable = Decimal("0.00")
         tot_tax = Decimal("0.00")
         for li, fol_num, fn, ln, gstin in (await db.execute(stmt)).all():
-            taxable = Decimal(str(li.unit_price)) * li.quantity
             tax = Decimal(str(li.tax_amount))
+            taxable = Decimal(str(li.total_amount)) - tax
             half_tax = tax / Decimal("2")
             tot_taxable += taxable
             tot_tax += tax
@@ -624,6 +630,8 @@ async def run_standard_report(
             await db.execute(
                 select(func.coalesce(func.sum(FolioPayment.amount), 0)).where(
                     FolioPayment.outlet_id == outlet_id,
+                    FolioPayment.status == "SUCCESS",
+                    FolioPayment.transaction_type != "REFUND",
                     FolioPayment.payment_date >= start_dt,
                     FolioPayment.payment_date < end_dt,
                 )
@@ -734,12 +742,14 @@ async def run_standard_report(
             select(
                 FolioLineItem.charge_category,
                 func.count(FolioLineItem.id),
-                func.coalesce(func.sum(FolioLineItem.unit_price * FolioLineItem.quantity), 0),
+                func.coalesce(func.sum(FolioLineItem.total_amount - FolioLineItem.tax_amount), 0),
                 func.coalesce(func.sum(FolioLineItem.tax_amount), 0),
                 func.coalesce(func.sum(FolioLineItem.total_amount), 0),
             )
+            .join(GuestFolio, GuestFolio.id == FolioLineItem.folio_id)
             .where(
                 FolioLineItem.outlet_id == outlet_id,
+                GuestFolio.status.notin_(["VOID", "CANCELLED"]),
                 FolioLineItem.posted_at >= start_dt,
                 FolioLineItem.posted_at < end_dt,
             )
@@ -763,25 +773,24 @@ async def run_standard_report(
             .scalars()
             .all()
         )
-        tasks = (
-            (
-                await db.execute(
-                    select(HousekeepingTask)
-                    .where(
-                        HousekeepingTask.outlet_id == outlet_id,
-                        HousekeepingTask.status.in_(["PENDING", "IN_PROGRESS"]),
-                    )
-                    .order_by(HousekeepingTask.id.desc())
+        task_rows = (
+            await db.execute(
+                select(HousekeepingTask, User.name)
+                .outerjoin(User, User.id == HousekeepingTask.assigned_to_user_id)
+                .where(
+                    HousekeepingTask.outlet_id == outlet_id,
+                    HousekeepingTask.status.in_(["PENDING", "IN_PROGRESS"]),
                 )
+                .order_by(HousekeepingTask.id.desc())
             )
-            .scalars()
-            .all()
-        )
-        task_by_room: Dict[int, HousekeepingTask] = {}
-        for t in tasks:
-            task_by_room.setdefault(t.room_id, t)
+        ).all()
+        task_by_room: Dict[int, Tuple[HousekeepingTask, Any]] = {}
+        for t, assignee_name in task_rows:
+            task_by_room.setdefault(t.room_id, (t, assignee_name))
         for rm in rms:
-            t = task_by_room.get(rm.id)
+            entry = task_by_room.get(rm.id)
+            t = entry[0] if entry else None
+            assignee_name = entry[1] if entry else None
             rows.append(
                 [
                     rm.room_number,
@@ -789,7 +798,7 @@ async def run_standard_report(
                     rm.category.name if rm.category else "",
                     rm.status,
                     t.status if t else "—",
-                    t.assigned_to_name if t and t.assigned_to_name else "Unassigned",
+                    assignee_name or "Unassigned",
                     t.notes if t and t.notes else "—",
                 ]
             )
@@ -814,7 +823,7 @@ async def run_standard_report(
                     cname or "",
                     mt.blocked_from_date.isoformat() if mt.blocked_from_date else "—",
                     mt.blocked_to_date.isoformat() if mt.blocked_to_date else "Open",
-                    mt.title or mt.description or "Maintenance",
+                    mt.issue_title or mt.description or "Maintenance",
                     mt.status,
                 ]
             )
@@ -823,8 +832,9 @@ async def run_standard_report(
     elif code == "HK14B":
         columns = ["Room", "Task Type", "Priority", "Assigned Staff", "Status", "Scheduled Date"]
         stmt = (
-            select(HousekeepingTask, Room.room_number)
+            select(HousekeepingTask, Room.room_number, User.name)
             .join(Room, Room.id == HousekeepingTask.room_id)
+            .outerjoin(User, User.id == HousekeepingTask.assigned_to_user_id)
             .where(
                 HousekeepingTask.outlet_id == outlet_id,
                 HousekeepingTask.created_at >= start_dt,
@@ -832,13 +842,13 @@ async def run_standard_report(
             )
             .order_by(HousekeepingTask.id.desc())
         )
-        for t, rnum in (await db.execute(stmt)).all():
+        for t, rnum, assignee_name in (await db.execute(stmt)).all():
             rows.append(
                 [
                     rnum,
                     t.task_type,
                     t.priority,
-                    t.assigned_to_name or "Unassigned",
+                    assignee_name or "Unassigned",
                     t.status,
                     t.created_at.strftime("%Y-%m-%d"),
                 ]
@@ -854,6 +864,7 @@ async def run_standard_report(
             .outerjoin(Room, Room.id == Reservation.room_id)
             .where(
                 FolioLineItem.outlet_id == outlet_id,
+                GuestFolio.status.notin_(["VOID", "CANCELLED"]),
                 FolioLineItem.charge_category == "FOOD_BEVERAGE",
                 FolioLineItem.posted_at >= start_dt,
                 FolioLineItem.posted_at < end_dt,
@@ -863,6 +874,7 @@ async def run_standard_report(
         tot = Decimal("0.00")
         for li, fol_num, rnum in (await db.execute(stmt)).all():
             tot += Decimal(str(li.total_amount))
+            net_amt = Decimal(str(li.total_amount)) - Decimal(str(li.tax_amount))
             rows.append(
                 [
                     li.posted_at.strftime("%Y-%m-%d %H:%M"),
@@ -870,7 +882,7 @@ async def run_standard_report(
                     rnum or "Walk-In",
                     li.description,
                     str(li.quantity),
-                    _fmt_money(Decimal(str(li.unit_price)) * li.quantity),
+                    _fmt_money(net_amt),
                     _fmt_money(li.tax_amount),
                     _fmt_money(li.total_amount),
                 ]

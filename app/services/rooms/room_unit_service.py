@@ -205,10 +205,30 @@ async def update_room(
         room.floor_id = floor_id
 
     if category_id != "UNSET":
-        if category_id is None:
+        next_cat_id = None if category_id is None else int(category_id)
+        if next_cat_id != room.category_id:
+            from app.models.reservation import Reservation
+
+            active_res = (
+                await db.execute(
+                    select(Reservation.id)
+                    .where(
+                        Reservation.outlet_id == ctx.outlet_id,
+                        Reservation.room_id == room.id,
+                        Reservation.status.in_(("RESERVED", "CHECKED_IN")),
+                    )
+                    .limit(1)
+                )
+            ).first()
+            if active_res:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f'Cannot change category of room "{room.room_number}" while active reservations exist on it.',
+                )
+        if next_cat_id is None:
             room.category_id = None
         else:
-            cat = await db.get(RoomCategory, int(category_id))
+            cat = await db.get(RoomCategory, next_cat_id)
             if (
                 not cat
                 or cat.client_id != int(ctx.client_id)
@@ -219,7 +239,7 @@ async def update_room(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=f"Invalid category ID {category_id}.",
                 )
-            room.category_id = int(category_id)
+            room.category_id = next_cat_id
 
     if room_number is not None:
         clean_num = room_number.strip()
@@ -257,42 +277,226 @@ async def update_room(
 
     if status_val is not None:
         s_upper = status_val.upper()
-        if s_upper not in VALID_ROOM_STATUSES:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Invalid room status. Must be one of: {list(VALID_ROOM_STATUSES)}",
-            )
-        room.status = s_upper
+        await _apply_room_status_transition(db, ctx, room, s_upper)
 
     if is_active is not None:
+        if not is_active and room.is_active:
+            from app.models.reservation import Reservation
+
+            active_res = (
+                await db.execute(
+                    select(Reservation.id)
+                    .where(
+                        Reservation.outlet_id == ctx.outlet_id,
+                        Reservation.room_id == room.id,
+                        Reservation.status.in_(("RESERVED", "CHECKED_IN")),
+                    )
+                    .limit(1)
+                )
+            ).first()
+            if active_res:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f'Cannot deactivate room "{room.room_number}" while active reservations exist on it.',
+                )
         room.is_active = is_active
 
-    if is_shared_room is not None:
-        room.is_shared_room = bool(is_shared_room)
-        if not room.is_shared_room:
-            room.bed_capacity = 1
-        elif bed_capacity is not None:
-            room.bed_capacity = max(2, int(bed_capacity))
-        elif room.bed_capacity < 2:
-            room.bed_capacity = 3
-    elif bed_capacity is not None and room.is_shared_room:
-        room.bed_capacity = max(2, int(bed_capacity))
+    next_shared = bool(is_shared_room) if is_shared_room is not None else bool(room.is_shared_room)
+    if not next_shared:
+        next_capacity = 1
+    elif bed_capacity is not None:
+        next_capacity = max(2, int(bed_capacity))
+    elif int(room.bed_capacity or 1) < 2:
+        next_capacity = 3
+    else:
+        next_capacity = int(room.bed_capacity)
+
+    if (next_shared != bool(room.is_shared_room) or next_capacity < int(room.bed_capacity or 1)) and (
+        not next_shared or next_capacity < int(room.bed_capacity or 1)
+    ):
+        from app.models.reservation import Reservation
+
+        active_stays = (
+            await db.execute(
+                select(Reservation.check_in_date, Reservation.check_out_date).where(
+                    Reservation.outlet_id == ctx.outlet_id,
+                    Reservation.room_id == room.id,
+                    Reservation.status.in_(("RESERVED", "CHECKED_IN")),
+                )
+            )
+        ).all()
+        if active_stays:
+            check_dates = sorted({ci for ci, _ in active_stays})
+            peak = 0
+            for d in check_dates:
+                cnt = sum(1 for ci, co in active_stays if (ci <= d < co) or (ci == co == d))
+                if cnt > peak:
+                    peak = cnt
+            if peak > next_capacity:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=(
+                        f"Cannot reduce Room {room.room_number} capacity to {next_capacity} bed(s): "
+                        f"{peak} overlapping active reservation(s) exist."
+                    ),
+                )
+
+    room.is_shared_room = next_shared
+    room.bed_capacity = next_capacity
 
     await db.commit()
     await db.refresh(room)
     return room
 
 
-async def update_room_status(db: AsyncSession, ctx: UserContext, room_id: int, new_status: str) -> Room:
-    ensure_authorized(ctx)
-
-    s_upper = new_status.upper()
+async def _apply_room_status_transition(db: AsyncSession, ctx: UserContext, room: Room, s_upper: str) -> None:
     if s_upper not in VALID_ROOM_STATUSES:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Invalid room status. Must be one of: {list(VALID_ROOM_STATUSES)}",
         )
 
+    outlet_id = int(ctx.outlet_id)
+    client_id = int(ctx.client_id)
+
+    if s_upper != "OCCUPIED":
+        from app.models.reservation import Reservation
+
+        has_checked_in = (
+            await db.execute(
+                select(Reservation.id)
+                .where(
+                    Reservation.outlet_id == outlet_id,
+                    Reservation.room_id == room.id,
+                    Reservation.status == "CHECKED_IN",
+                )
+                .limit(1)
+            )
+        ).first()
+        if has_checked_in:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f'Cannot change room "{room.room_number}" status to {s_upper} while a guest is CHECKED_IN.',
+            )
+
+    if s_upper == "MAINTENANCE":
+        from app.models.reservation import Reservation
+        from app.services.operations.common import business_today
+
+        has_reserved = (
+            await db.execute(
+                select(Reservation.id)
+                .where(
+                    Reservation.outlet_id == outlet_id,
+                    Reservation.room_id == room.id,
+                    Reservation.status == "RESERVED",
+                    Reservation.check_out_date >= business_today(),
+                )
+                .limit(1)
+            )
+        ).first()
+        if has_reserved:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f'Cannot put room "{room.room_number}" into MAINTENANCE while active reservations exist on it. Reassign or cancel them first.',
+            )
+
+    prev_status = room.status
+    room.status = s_upper
+
+    from app.models.housekeeping import HousekeepingTask, MaintenanceTicket
+    from app.services.operations.common import utc_now
+
+    if s_upper == "AVAILABLE":
+        open_tasks = (
+            (
+                await db.execute(
+                    select(HousekeepingTask).where(
+                        HousekeepingTask.client_id == client_id,
+                        HousekeepingTask.outlet_id == outlet_id,
+                        HousekeepingTask.room_id == room.id,
+                        HousekeepingTask.status.in_(("PENDING", "IN_PROGRESS")),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        now_ts = utc_now()
+        for t in open_tasks:
+            t.status = "COMPLETED"
+            t.completed_at = now_ts
+
+        open_tickets = (
+            (
+                await db.execute(
+                    select(MaintenanceTicket).where(
+                        MaintenanceTicket.client_id == client_id,
+                        MaintenanceTicket.outlet_id == outlet_id,
+                        MaintenanceTicket.room_id == room.id,
+                        MaintenanceTicket.status.notin_(["RESOLVED", "CANCELLED"]),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for tk in open_tickets:
+            tk.status = "RESOLVED"
+            tk.resolved_at = now_ts
+    elif s_upper == "CLEANING":
+        if prev_status in ("MAINTENANCE", "OOO"):
+            open_tickets = (
+                (
+                    await db.execute(
+                        select(MaintenanceTicket).where(
+                            MaintenanceTicket.client_id == client_id,
+                            MaintenanceTicket.outlet_id == outlet_id,
+                            MaintenanceTicket.room_id == room.id,
+                            MaintenanceTicket.status.notin_(["RESOLVED", "CANCELLED"]),
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            now_ts = utc_now()
+            for tk in open_tickets:
+                tk.status = "RESOLVED"
+                tk.resolved_at = now_ts
+
+        has_open_task = (
+            await db.execute(
+                select(HousekeepingTask.id)
+                .where(
+                    HousekeepingTask.client_id == client_id,
+                    HousekeepingTask.outlet_id == outlet_id,
+                    HousekeepingTask.room_id == room.id,
+                    HousekeepingTask.status.in_(("PENDING", "IN_PROGRESS")),
+                )
+                .limit(1)
+            )
+        ).first()
+        if not has_open_task:
+            db.add(
+                HousekeepingTask(
+                    client_id=client_id,
+                    outlet_id=outlet_id,
+                    room_id=room.id,
+                    task_type="TURNOVER_CLEAN",
+                    priority="NORMAL",
+                    status="PENDING",
+                    room_status_before="DIRTY",
+                    room_status_after="CLEAN",
+                    notes=f"Marked for cleaning from Rooms setup (Room #{room.room_number})",
+                )
+            )
+
+
+async def update_room_status(db: AsyncSession, ctx: UserContext, room_id: int, new_status: str) -> Room:
+    ensure_authorized(ctx)
+
+    s_upper = new_status.upper()
     room = await db.get(Room, room_id)
     if not room or room.client_id != int(ctx.client_id) or room.outlet_id != int(ctx.outlet_id):
         raise HTTPException(
@@ -300,7 +504,7 @@ async def update_room_status(db: AsyncSession, ctx: UserContext, room_id: int, n
             detail=f"Room with ID {room_id} not found.",
         )
 
-    room.status = s_upper
+    await _apply_room_status_transition(db, ctx, room, s_upper)
     await db.commit()
     await db.refresh(room)
     return room
@@ -331,6 +535,25 @@ async def delete_room(db: AsyncSession, ctx: UserContext, room_id: int) -> Dict[
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f'Cannot delete room "{room.room_number}" while it is OCCUPIED by a guest.',
+        )
+
+    from app.models.reservation import Reservation
+
+    active_res = (
+        await db.execute(
+            select(Reservation.id)
+            .where(
+                Reservation.outlet_id == ctx.outlet_id,
+                Reservation.room_id == room.id,
+                Reservation.status.in_(("RESERVED", "CHECKED_IN")),
+            )
+            .limit(1)
+        )
+    ).first()
+    if active_res:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f'Cannot delete room "{room.room_number}" while active or upcoming reservations exist on it.',
         )
 
     room.is_active = False

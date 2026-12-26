@@ -1,11 +1,11 @@
 from fastapi import Request, HTTPException, status, Depends
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from typing import Optional
-from sqlalchemy import select
 from app.db.session import AsyncSessionLocal
 from app.models import User
 from app.core.security import decode_jwt_token
 from app.core.context import UserContext
+from app.core.redis_client import is_user_active_cached
 
 # Enables the "Authorize 🔓" button in Swagger UI docs (/docs)
 security_scheme = HTTPBearer(auto_error=False)
@@ -57,12 +57,7 @@ async def get_current_user_context(
         raw_sub = payload.get("sub")
         user_id = int(raw_sub) if str(raw_sub).isdigit() else raw_sub
 
-        # Strict active account check against database
-        async with AsyncSessionLocal() as db:
-            result = await db.execute(select(User.is_active).where(User.id == user_id))
-            is_active = result.scalar_one_or_none()
-
-        if is_active is not True:
+        if not await is_user_active_cached(user_id, AsyncSessionLocal, User):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Your account has been deactivated. Please contact your administrator.",

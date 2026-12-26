@@ -148,13 +148,28 @@ async def get_outlet_guests(
             except Exception:
                 total_nights += 1
 
-        # Spend is only credited when check-in or checkout has been successfully done
-        fulfilled_res_ids = {r.id for r in fulfilled_stays}
-        fulfilled_folios = [f for f in g.folios if f.outlet_id == outlet_id and f.reservation_id in fulfilled_res_ids]
-        total_spend = sum(float(f.paid_amount or 0.0) for f in fulfilled_folios)
-        if total_spend == 0.0 and fulfilled_stays:
-            # Fallback to reservation charges for checked-in / checked-out stays
-            total_spend = sum(float(r.grand_total or 0.0) for r in fulfilled_stays)
+        # Spend is only credited when check-in or checkout has been successfully done.
+        # Compute per-stay revenue so partial payment on one stay doesn't wipe out unpaid fulfilled stays,
+        # and cap paid_amount at folio grand_total so refunded overpayments are not credited as spend.
+        folios_by_res: Dict[int, List[GuestFolio]] = {}
+        for f in g.folios:
+            if f.outlet_id == outlet_id and f.reservation_id is not None and f.status not in ("VOID", "CANCELLED"):
+                folios_by_res.setdefault(int(f.reservation_id), []).append(f)
+
+        total_spend = 0.0
+        for r in fulfilled_stays:
+            res_folios = folios_by_res.get(int(r.id), [])
+            paid_sum = sum(
+                min(float(f.paid_amount or 0.0), float(f.grand_total or 0.0))
+                if float(f.grand_total or 0.0) > 0
+                else float(f.paid_amount or 0.0)
+                for f in res_folios
+            )
+            if paid_sum > 0.0:
+                total_spend += paid_sum
+            else:
+                folio_total = sum(float(f.grand_total or 0.0) for f in res_folios)
+                total_spend += folio_total if folio_total > 0.0 else float(r.grand_total or 0.0)
 
         # Last visit date only from checked-in or checked-out stays
         last_visit_date = None
@@ -174,7 +189,10 @@ async def get_outlet_guests(
 
         # Apply tier filter if requested
         if tier_filter and tier_filter.upper() not in ("ALL", "ANY"):
-            if resolved_tier.tier_code.upper() != tier_filter.upper():
+            if tier_filter.upper() == "BLACKLIST":
+                if not g.is_blacklisted:
+                    continue
+            elif resolved_tier.tier_code.upper() != tier_filter.upper():
                 continue
 
         enriched_items.append(
@@ -250,7 +268,7 @@ async def get_guest_by_id(
             _guest_outlet_filter(outlet_id),
         )
         .options(
-            selectinload(Guest.reservations),
+            selectinload(Guest.reservations).selectinload(Reservation.room),
             selectinload(Guest.folios),
         )
     )
@@ -273,16 +291,36 @@ async def get_guest_by_id(
         except Exception:
             total_nights += 1
 
-    fulfilled_res_ids = {r.id for r in fulfilled_stays}
-    fulfilled_folios = [f for f in g.folios if f.outlet_id == outlet_id and f.reservation_id in fulfilled_res_ids]
-    total_spend = sum(float(f.paid_amount or 0.0) for f in fulfilled_folios)
-    if total_spend == 0.0 and fulfilled_stays:
-        total_spend = sum(float(r.grand_total or 0.0) for r in fulfilled_stays)
+    folios_by_res: Dict[int, List[GuestFolio]] = {}
+    for f in g.folios:
+        if f.outlet_id == outlet_id and f.reservation_id is not None and f.status not in ("VOID", "CANCELLED"):
+            folios_by_res.setdefault(int(f.reservation_id), []).append(f)
+
+    total_spend = 0.0
+    for r in fulfilled_stays:
+        res_folios = folios_by_res.get(int(r.id), [])
+        paid_sum = sum(
+            min(float(f.paid_amount or 0.0), float(f.grand_total or 0.0))
+            if float(f.grand_total or 0.0) > 0
+            else float(f.paid_amount or 0.0)
+            for f in res_folios
+        )
+        if paid_sum > 0.0:
+            total_spend += paid_sum
+        else:
+            folio_total = sum(float(f.grand_total or 0.0) for f in res_folios)
+            total_spend += folio_total if folio_total > 0.0 else float(r.grand_total or 0.0)
 
     last_visit_date = None
     if fulfilled_stays:
         sorted_stays = sorted(fulfilled_stays, key=lambda r: r.check_in_date, reverse=True)
         last_visit_date = sorted_stays[0].check_in_date.isoformat()
+
+    active_room = None
+    in_house = [r for r in outlet_res if r.status == "CHECKED_IN"]
+    if in_house and in_house[0].room_id:
+        rm_num = in_house[0].room.room_number if in_house[0].room else str(in_house[0].room_id)
+        active_room = f"Room #{rm_num}"
 
     resolved_tier = resolve_guest_tier(total_spend, total_stays, tiers)
 
@@ -319,6 +357,7 @@ async def get_guest_by_id(
         "total_nights": total_nights,
         "total_spend": round(total_spend, 2),
         "last_visit_date": last_visit_date,
+        "active_stay_room": active_room,
         "tier_code": resolved_tier.tier_code,
         "tier_name": resolved_tier.name,
         "tier_badge_color": resolved_tier.badge_color,
@@ -361,10 +400,12 @@ async def get_guest_stay_history(
 
         total_amount = float(r.grand_total or 0.0)
         paid_amount = 0.0
-        if r.folios:
-            paid_amount = sum(float(f.paid_amount or 0.0) for f in r.folios)
-            if float(r.folios[0].grand_total or 0.0) > 0:
-                total_amount = float(r.folios[0].grand_total)
+        active_folios = [f for f in (r.folios or []) if f.status not in ("VOID", "CANCELLED")]
+        if active_folios:
+            paid_amount = sum(float(f.paid_amount or 0.0) for f in active_folios)
+            folios_grand_total = sum(float(f.grand_total or 0.0) for f in active_folios)
+            if folios_grand_total > 0:
+                total_amount = folios_grand_total
 
         balance_due = max(0.0, total_amount - paid_amount)
 
@@ -425,6 +466,7 @@ async def get_outlet_crm_stats(
         .where(
             GuestFolio.client_id == client_id,
             GuestFolio.outlet_id == outlet_id,
+            GuestFolio.status.notin_(["VOID", "CANCELLED"]),
             Reservation.outlet_id == outlet_id,
             Reservation.status.in_(["CHECKED_IN", "CHECKED_OUT"]),
         )
@@ -514,32 +556,11 @@ async def create_crm_guest(
     existing = result.scalars().first()
 
     if existing:
-        # Update existing guest and ensure outlet_id is linked
-        existing.first_name = (data.get("first_name") or existing.first_name).strip()
-        existing.last_name = (data.get("last_name") or existing.last_name).strip()
-        if data.get("email"):
-            existing.email = data["email"].strip()
-        if data.get("id_type"):
-            existing.id_type = data["id_type"]
-        if data.get("id_number"):
-            existing.id_number = data["id_number"]
-        if data.get("company_name"):
-            existing.company_name = data["company_name"]
-        if data.get("gst_number"):
-            existing.gst_number = data["gst_number"]
-        if data.get("city"):
-            existing.city = data["city"]
-        if data.get("state"):
-            existing.state = data["state"]
-        if data.get("tags"):
-            existing.tags = data["tags"]
-        if data.get("special_preferences"):
-            existing.special_preferences = data["special_preferences"]
-        if not existing.outlet_id:
-            existing.outlet_id = outlet_id
-
-        await session.commit()
-        return (await get_guest_by_id(session, client_id, outlet_id, existing.id)) or {}
+        if existing.outlet_id and int(existing.outlet_id) != int(outlet_id):
+            raise ValueError("A guest profile with this phone number already exists in another property.")
+        raise ValueError(
+            f'A guest profile with phone "{phone}" already exists ({existing.full_name}). Please edit the existing profile instead.'
+        )
 
     # Parse date of birth
     dob_val = None
@@ -640,12 +661,14 @@ async def update_crm_guest(
                 raise ValueError("Another guest profile already uses this phone number.")
         guest.phone = new_phone
 
-    if "id_verified" in data:
+    if "id_verified" in data and data["id_verified"] is not None:
         guest.id_verified = bool(data["id_verified"])
 
-    if "is_blacklisted" in data:
+    if "is_blacklisted" in data and data["is_blacklisted"] is not None:
         guest.is_blacklisted = bool(data["is_blacklisted"])
-        if "blacklist_reason" in data:
+        if not guest.is_blacklisted:
+            guest.blacklist_reason = None
+        elif "blacklist_reason" in data:
             guest.blacklist_reason = data["blacklist_reason"]
 
     if "date_of_birth" in data and data["date_of_birth"]:

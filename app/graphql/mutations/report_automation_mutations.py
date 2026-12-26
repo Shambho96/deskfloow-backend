@@ -2,7 +2,7 @@ import strawberry
 from strawberry.types import Info
 
 from app.db.session import AsyncSessionLocal
-from app.graphql.helpers import allowed_outlet_set, get_auth_context, resolve_authorized_outlet
+from app.graphql.helpers import allowed_outlet_set, get_auth_context, require_admin_role, resolve_authorized_outlet
 from app.graphql.queries.report_automation_queries import map_automation_to_gql
 from app.graphql.types.report_automation_types import (
     CreateReportAutomationInput,
@@ -26,6 +26,7 @@ class ReportAutomationMutation:
         input: CreateReportAutomationInput,
     ) -> ReportAutomationType:
         ctx = get_auth_context(info)
+        require_admin_role(ctx)
         resolved_outlet_id = resolve_authorized_outlet(ctx, input.outlet_id)
         async with AsyncSessionLocal() as session:
             item = await create_automation(
@@ -56,6 +57,7 @@ class ReportAutomationMutation:
         input: UpdateReportAutomationInput,
     ) -> ReportAutomationType:
         ctx = get_auth_context(info)
+        require_admin_role(ctx)
         async with AsyncSessionLocal() as session:
             item = await update_automation(
                 session=session,
@@ -86,6 +88,7 @@ class ReportAutomationMutation:
         is_active: bool,
     ) -> ReportAutomationType:
         ctx = get_auth_context(info)
+        require_admin_role(ctx)
         async with AsyncSessionLocal() as session:
             item = await toggle_automation(
                 session=session,
@@ -104,6 +107,7 @@ class ReportAutomationMutation:
         id: int,
     ) -> bool:
         ctx = get_auth_context(info)
+        require_admin_role(ctx)
         async with AsyncSessionLocal() as session:
             return await delete_automation(
                 session=session,

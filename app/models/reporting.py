@@ -1,3 +1,4 @@
+from datetime import date
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy import String, Boolean, BigInteger, ForeignKey, Integer, Date, Text
 from sqlalchemy.dialects.postgresql import JSONB
@@ -101,8 +102,8 @@ class CustomReportCard(Base):
 
     # Date range configuration
     date_preset: Mapped[str] = mapped_column(String(50), default="last_30_days", nullable=False)
-    date_from: Mapped[Optional[Date]] = mapped_column(Date, nullable=True)
-    date_to: Mapped[Optional[Date]] = mapped_column(Date, nullable=True)
+    date_from: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    date_to: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
 
     # Multi-metric selection: ["room_revenue"] or ["room_revenue", "fb_revenue", "tax_collected"]
     selected_metrics: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
