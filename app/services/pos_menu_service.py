@@ -199,7 +199,7 @@ async def upsert_pos_menu_item(
         await db.commit()
         await db.refresh(item)
         if old_image and old_image != clean_image_url:
-            delete_s3_object_by_url(old_image)
+            delete_s3_object_by_url(old_image, outlet_id=outlet_id)
         return item
 
     if display_order is None:
@@ -278,5 +278,5 @@ async def delete_pos_menu_item(
     item.is_active = False
     await db.commit()
     if old_image:
-        delete_s3_object_by_url(old_image)
+        delete_s3_object_by_url(old_image, outlet_id=outlet_id)
     return True

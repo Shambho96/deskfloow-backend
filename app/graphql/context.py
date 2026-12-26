@@ -1,11 +1,11 @@
 from fastapi import Request, HTTPException, status
 from strawberry.fastapi import BaseContext
 from typing import Optional
-from sqlalchemy import select
 from app.db.session import AsyncSessionLocal
 from app.models import User
 from app.core.security import decode_jwt_token
 from app.core.context import UserContext
+from app.core.redis_client import is_user_active_cached
 
 
 class GraphQLContext(BaseContext):
@@ -47,12 +47,7 @@ async def get_graphql_context(request: Request) -> GraphQLContext:
             raw_sub = payload.get("sub")
             user_id = int(raw_sub) if str(raw_sub).isdigit() else raw_sub
 
-            # Check live database status to ensure user has not been deactivated
-            async with AsyncSessionLocal() as db:
-                result = await db.execute(select(User.is_active).where(User.id == user_id))
-                is_active = result.scalar_one_or_none()
-
-            if is_active is not True:
+            if not await is_user_active_cached(user_id, AsyncSessionLocal, User):
                 # User was deactivated or deleted: immediately block request with 401
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED,

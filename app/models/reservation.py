@@ -8,6 +8,7 @@ from sqlalchemy import (
     Numeric,
     Date,
     DateTime,
+    Time,
     Integer,
     CheckConstraint,
     Index,
@@ -15,7 +16,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from typing import Optional, List, TYPE_CHECKING
-from datetime import date, datetime
+from datetime import date, datetime, time as dt_time
 from decimal import Decimal
 from app.db.base import Base, BigIntPK
 
@@ -66,6 +67,14 @@ class Reservation(Base):
 
     check_in_date: Mapped[date] = mapped_column(Date, nullable=False)
     check_out_date: Mapped[date] = mapped_column(Date, nullable=False)
+    check_in_time: Mapped[dt_time] = mapped_column(
+        Time, default=dt_time(12, 0), server_default="12:00:00", nullable=False
+    )
+    check_out_time: Mapped[dt_time] = mapped_column(
+        Time, default=dt_time(11, 0), server_default="11:00:00", nullable=False
+    )
+    is_hourly_booking: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    booked_hours: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     actual_check_in_time: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     actual_check_out_time: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     eta: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
@@ -106,6 +115,13 @@ class Reservation(Base):
     )
     meal_charges_total: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0.00"), nullable=False)
     is_shared_booking: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    group_id: Mapped[Optional[int]] = mapped_column(
+        BigInteger, ForeignKey("group_bookings.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    ota_booking_ref: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    ota_commission_pct: Mapped[Optional[Decimal]] = mapped_column(Numeric(5, 2), nullable=True)
+    is_prepaid_by_ota: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    guest_name_snapshot: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
 
     guest: Mapped["Guest"] = relationship("Guest", back_populates="reservations")
     room: Mapped[Optional["Room"]] = relationship("Room")
@@ -117,10 +133,14 @@ class Reservation(Base):
     __table_args__ = (
         UniqueConstraint("outlet_id", "reservation_code", name="uq_reservation_code_outlet"),
         UniqueConstraint("outlet_id", "idempotency_key", name="uq_reservation_idempotency"),
-        CheckConstraint("check_out_date > check_in_date", name="chk_reservation_dates"),
+        CheckConstraint(
+            "check_out_date > check_in_date OR (check_out_date = check_in_date AND check_out_time > check_in_time)",
+            name="chk_reservation_dates",
+        ),
         CheckConstraint("adults_count >= 1 AND children_count >= 0", name="chk_reservation_guest_counts"),
         CheckConstraint(
-            "status IN ('RESERVED','CHECKED_IN','CHECKED_OUT','CANCELLED','NO_SHOW')", name="chk_reservation_status"
+            "status IN ('RESERVED','CHECKED_IN','CHECKED_OUT','CANCELLED','NO_SHOW','WAITLISTED')",
+            name="chk_reservation_status",
         ),
         Index("ix_res_outlet_dates", "outlet_id", "check_in_date", "check_out_date"),
         Index("ix_res_room_status", "room_id", "status"),

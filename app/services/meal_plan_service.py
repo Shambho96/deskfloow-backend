@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.models.meal_plan import MealPlan, MealPlanRule
-from app.services.tax_service import resolve_gst_rate
+from app.services.tax_service import is_outlet_tax_inclusive, resolve_gst_rate
 
 
 def _money(value: Any) -> Decimal:
@@ -43,6 +43,7 @@ async def calculate_meal_plan_charges(
         return None, [], Decimal("0.00"), Decimal("0.00"), Decimal("0.00")
 
     nights = max(1, (check_out - check_in).days)
+    tax_inclusive = await is_outlet_tax_inclusive(session, outlet_id)
     line_items: List[Dict[str, Any]] = []
     total_sub = Decimal("0.00")
     total_tax = Decimal("0.00")
@@ -70,10 +71,16 @@ async def calculate_meal_plan_charges(
             continue
 
         qty = 1 if rule.post_once else nights
-        line_sub = _money(per_night_charge * qty)
+        gross_sub = _money(per_night_charge * qty)
         gst_rate = await resolve_gst_rate(session, outlet_id, rule.charge_category, per_night_charge)
-        line_tax = _money(line_sub * gst_rate / Decimal("100"))
-        line_total = _money(line_sub + line_tax)
+        if tax_inclusive and gst_rate > Decimal("0.00"):
+            line_sub = _money(gross_sub * Decimal("100") / (Decimal("100") + gst_rate))
+            line_tax = _money(gross_sub - line_sub)
+            line_total = gross_sub
+        else:
+            line_sub = gross_sub
+            line_tax = _money(line_sub * gst_rate / Decimal("100"))
+            line_total = _money(line_sub + line_tax)
 
         meal_label = rule.meal_type.name if rule.meal_type else "Meal"
         line_items.append(

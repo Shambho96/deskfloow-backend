@@ -14,6 +14,11 @@ class BookingSourceEnum(str, Enum):
     WHATSAPP = "WHATSAPP"
     WEBSITE = "WEBSITE"
     OTHER = "OTHER"
+    BOOKING_COM = "BOOKING_COM"
+    MMT = "MMT"
+    GOIBIBO = "GOIBIBO"
+    AGODA = "AGODA"
+    AIRBNB = "AIRBNB"
 
 
 @strawberry.enum
@@ -23,6 +28,7 @@ class ReservationStatusEnum(str, Enum):
     CHECKED_OUT = "CHECKED_OUT"
     CANCELLED = "CANCELLED"
     NO_SHOW = "NO_SHOW"
+    WAITLISTED = "WAITLISTED"
 
 
 @strawberry.enum
@@ -96,6 +102,10 @@ class GuestFolioType:
     balance_due: float
     refund_due: float = 0.0
     discount_amount: float = 0.0
+    discount_reason: Optional[str] = None
+    folio_type: str = "PERSONAL"
+    company_name: Optional[str] = None
+    company_gstin: Optional[str] = None
     line_items: List[FolioLineItemType]
     payments: List[FolioPaymentType]
 
@@ -110,6 +120,10 @@ class ReservationType:
     category_name: str
     check_in_date: str
     check_out_date: str
+    check_in_time: str = "12:00"
+    check_out_time: str = "11:00"
+    is_hourly_booking: bool = False
+    booked_hours: Optional[int] = None
     actual_check_in_time: Optional[str] = None
     actual_check_out_time: Optional[str] = None
     eta: Optional[str] = None
@@ -141,6 +155,11 @@ class ReservationType:
     meal_plan_id: Optional[int] = None
     meal_charges_total: float = 0.0
     is_shared_booking: bool = False
+    ota_booking_ref: Optional[str] = None
+    ota_commission_pct: Optional[float] = None
+    is_prepaid_by_ota: bool = False
+    guest_name_snapshot: Optional[str] = None
+    group_id: Optional[int] = None
 
 
 @strawberry.type
@@ -158,6 +177,8 @@ class AvailableRoomType:
     is_shared_room: bool = False
     bed_capacity: int = 1
     active_occupancy_count: int = 0
+    floor_number: Optional[int] = None
+    floor_name: Optional[str] = None
 
 
 @strawberry.type
@@ -177,6 +198,9 @@ class RoomChangeQuoteType:
     new_total: float
     difference: float
     requires_confirmation: bool
+    past_nights: int = 0
+    remaining_nights: int = 0
+    is_hourly: bool = False
 
 
 @strawberry.type
@@ -202,9 +226,12 @@ class OperationsBoardRoomType:
     computed_status: str  # AVAILABLE, RESERVED, OCCUPIED, OOO
     room_status: Optional[str] = None  # Physical room status: AVAILABLE, OCCUPIED, CLEANING, MAINTENANCE
     active_reservation: Optional[ReservationType] = None
+    active_reservations: List[ReservationType] = strawberry.field(default_factory=list)
     is_shared_room: bool = False
     bed_capacity: int = 1
     active_occupancy_count: int = 0
+    floor_number: Optional[int] = None
+    floor_name: Optional[str] = None
 
 
 @strawberry.type
@@ -255,6 +282,9 @@ class HousekeepingTaskType:
     notes: Optional[str] = None
     started_at: Optional[str] = None
     completed_at: Optional[str] = None
+    room_status: Optional[str] = None
+    has_arrival_today: bool = False
+    arrival_guest_name: Optional[str] = None
 
 
 @strawberry.type
@@ -271,6 +301,7 @@ class CategoryAvailabilityType:
     category_id: int
     category_name: str
     base_price: float
+    hourly_rate: Optional[float] = None
     total_rooms: int
     booked_count: int
     available_count: int
@@ -300,6 +331,8 @@ class CreateReservationInput:
     category_id: int
     check_in_date: str  # YYYY-MM-DD
     check_out_date: str  # YYYY-MM-DD
+    check_in_time: Optional[str] = None  # HH:MM
+    check_out_time: Optional[str] = None  # HH:MM
     room_id: Optional[int] = None
     guest_first_name: str
     guest_last_name: str
@@ -326,6 +359,10 @@ class CreateReservationInput:
     blacklist_override_reason: Optional[str] = None
     meal_plan_id: Optional[int] = None
     is_shared_booking: Optional[bool] = False
+    is_waitlisted: Optional[bool] = False
+    ota_booking_ref: Optional[str] = None
+    ota_commission_pct: Optional[float] = None
+    is_prepaid_by_ota: Optional[bool] = False
 
 
 @strawberry.input
@@ -356,6 +393,8 @@ class UpdateReservationInput:
     clear_room: Optional[bool] = False
     check_in_date: Optional[str] = None  # YYYY-MM-DD
     check_out_date: Optional[str] = None  # YYYY-MM-DD
+    check_in_time: Optional[str] = None  # HH:MM
+    check_out_time: Optional[str] = None  # HH:MM
     guest_first_name: Optional[str] = None
     guest_last_name: Optional[str] = None
     guest_phone: Optional[str] = None
@@ -369,6 +408,7 @@ class UpdateReservationInput:
     booking_source: Optional[BookingSourceEnum] = None
     adults_count: Optional[int] = None
     children_count: Optional[int] = None
+    is_shared_booking: Optional[bool] = None
     eta: Optional[str] = None
     rate_per_night: Optional[float] = None
     special_requests: Optional[List[str]] = None
@@ -389,3 +429,113 @@ class MarkNoShowInput:
     reservation_id: int
     reason: Optional[str] = None
     retained_amount: Optional[float] = None
+
+
+@strawberry.type
+class MaintenanceTicketType:
+    id: int
+    room_id: int
+    room_number: str
+    issue_title: str
+    description: Optional[str] = None
+    severity: str
+    status: str
+    is_room_ooo: bool
+    blocked_from_date: Optional[str] = None
+    blocked_to_date: Optional[str] = None
+
+
+@strawberry.type
+class ReservationGuestType:
+    id: int
+    reservation_id: int
+    full_name: str
+    phone: Optional[str] = None
+    is_primary: bool
+    id_type: Optional[str] = None
+    id_number: Optional[str] = None
+    nationality: Optional[str] = None
+    passport_number: Optional[str] = None
+    visa_number: Optional[str] = None
+
+
+@strawberry.type
+class CategoryRateOverrideType:
+    id: int
+    category_id: int
+    rate_date: str
+    rate: float
+
+
+@strawberry.type
+class NightAuditRecordType:
+    id: int
+    audit_date: str
+    status: str
+    occupied_rooms: int
+    total_rooms: int
+    occupancy_pct: float
+    room_revenue: float
+    pos_revenue: float = 0.0
+    tax_revenue: float = 0.0
+    payments_collected: float = 0.0
+    payment_breakdown: Optional[JSON] = None
+    adr: float
+    revpar: float
+    no_shows_marked: int
+    overstays_extended: int
+    notes: Optional[str] = None
+    completed_at: Optional[str] = None
+
+
+@strawberry.type
+class NightAuditPreviewType:
+    audit_date: str
+    is_closed: bool
+    total_rooms: int
+    occupied_rooms: int
+    occupancy_pct: float
+    room_revenue: float
+    pos_revenue: float = 0.0
+    tax_revenue: float = 0.0
+    adr: float
+    revpar: float
+    open_pos_count: int
+    no_show_candidates: List[ReservationType]
+    overstays: List[ReservationType]
+    pending_folio_balances: List[ReservationType] = strawberry.field(default_factory=list)
+    cash_collected: float = 0.0
+    card_collected: float = 0.0
+    upi_collected: float = 0.0
+    bank_transfer_collected: float = 0.0
+    refunds_issued: float = 0.0
+    total_payments: float = 0.0
+
+
+@strawberry.input
+class GroupRoomInput:
+    category_id: int
+    room_id: Optional[int] = None
+    adults_count: int = 2
+    children_count: int = 0
+    rate_per_night: Optional[float] = None
+    guest_first_name: Optional[str] = None
+    guest_last_name: Optional[str] = None
+
+
+@strawberry.type
+class GroupBookingType:
+    id: int
+    group_code: str
+    group_name: str
+    status: str
+    notes: Optional[str] = None
+    leader_name: Optional[str] = None
+    leader_phone: Optional[str] = None
+    check_in_date: Optional[str] = None
+    check_out_date: Optional[str] = None
+    room_count: int
+    grand_total: float
+    paid_amount: float
+    balance_due: float
+    reservations: List[ReservationType]

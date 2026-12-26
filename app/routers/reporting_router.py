@@ -134,24 +134,49 @@ async def export_report(
     """
     Exports a custom report directly as a downloadable Excel (.xlsx), CSV, or JSON file.
     """
-    # 1. Parse outlets
+    # 1. Parse outlets (never fall back to hardcoded outlet [1])
     if outlet_ids:
         try:
-            parsed_outlets = [int(x.strip()) for x in outlet_ids.split(",") if x.strip()]
-        except ValueError:
-            parsed_outlets = [int(ctx.outlet_id)] if ctx.outlet_id else [1]
+            parsed_outlets = list(dict.fromkeys(int(x.strip()) for x in outlet_ids.split(",") if x.strip()))
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid outlet_ids parameter.",
+            ) from exc
+    elif ctx.outlet_id:
+        parsed_outlets = [int(ctx.outlet_id)]
     else:
-        parsed_outlets = [int(ctx.outlet_id)] if ctx.outlet_id else [1]
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No outlet selected for export.")
 
-    # Security check: User must be allowed in requested outlets
-    if not ctx.is_owner:
-        allowed = set([int(x) for x in ctx.allowed_outlets] + [int(ctx.outlet_id)])
-        for oid in parsed_outlets:
-            if oid not in allowed:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail=f"Unauthorized access to outlet #{oid}",
+    if not parsed_outlets:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No outlet selected for export.")
+
+    # Security check: verify every requested outlet belongs to caller's client (for ALL roles including OWNER)
+    from sqlalchemy import select as _select
+    from app.models.outlet import Outlet as _Outlet
+
+    owned_outlet_ids = set(
+        (
+            await db.execute(
+                _select(_Outlet.id).where(
+                    _Outlet.client_id == int(ctx.client_id),
+                    _Outlet.id.in_(parsed_outlets),
                 )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if not ctx.is_owner:
+        allowed = set([int(x) for x in ctx.allowed_outlets] + ([int(ctx.outlet_id)] if ctx.outlet_id else []))
+        owned_outlet_ids &= allowed
+
+    for oid in parsed_outlets:
+        if oid not in owned_outlet_ids:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Unauthorized access to outlet #{oid}",
+            )
 
     # 2. Parse metrics
     if metrics:

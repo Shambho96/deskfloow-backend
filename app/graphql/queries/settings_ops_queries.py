@@ -17,6 +17,7 @@ from app.graphql.types.settings_ops_types import (
     MealPlanRuleGql,
     MealPlansConfigGql,
     MealTypeGql,
+    OutletBookingPolicyGql,
     OutletTaxRuleGql,
     OutletTaxSettingsGql,
     PublicGuestRegistrationGql,
@@ -293,7 +294,7 @@ class SettingsOpsQuery:
 
     @strawberry.field
     async def public_guest_registration(self, info: Info, token: str) -> PublicGuestRegistrationGql:
-        public_token_rate_limiter(info.context.request)
+        await public_token_rate_limiter(info.context.request)
         return await fetch_public_guest_registration(token)
 
     @strawberry.field
@@ -330,4 +331,26 @@ class SettingsOpsQuery:
                 columns=res["columns"],
                 rows=res["rows"],
                 summary=res["summary"],
+            )
+
+    @strawberry.field
+    async def outlet_booking_policy(self, info: Info) -> OutletBookingPolicyGql:
+        from app.models.outlet import Outlet
+        from app.services.operations.reservation_service import get_outlet_booking_policy
+
+        ctx = get_auth_context(info)
+        async with AsyncSessionLocal() as db:
+            ci_t, co_t, buf = await get_outlet_booking_policy(db, int(ctx.outlet_id))
+            outlet = (await db.execute(select(Outlet).where(Outlet.id == int(ctx.outlet_id)))).scalar_one_or_none()
+            return OutletBookingPolicyGql(
+                default_check_in_time=ci_t.strftime("%H:%M"),
+                default_check_out_time=co_t.strftime("%H:%M"),
+                turnover_buffer_minutes=buf,
+                early_checkin_grace_mins=int(getattr(outlet, "early_checkin_grace_mins", 60) or 60) if outlet else 60,
+                early_checkin_fee=float(getattr(outlet, "early_checkin_fee", 0) or 0) if outlet else 0.0,
+                late_checkout_grace_mins=int(getattr(outlet, "late_checkout_grace_mins", 60) or 60) if outlet else 60,
+                late_checkout_fee=float(getattr(outlet, "late_checkout_fee", 0) or 0) if outlet else 0.0,
+                free_cancel_hours_before=int(getattr(outlet, "free_cancel_hours_before", 24) or 24) if outlet else 24,
+                cancel_penalty_type=str(getattr(outlet, "cancel_penalty_type", "NONE") or "NONE") if outlet else "NONE",
+                cancel_penalty_value=float(getattr(outlet, "cancel_penalty_value", 0) or 0) if outlet else 0.0,
             )

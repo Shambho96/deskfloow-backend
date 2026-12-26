@@ -159,6 +159,8 @@ async def resolve_gst_rate(
     unit_amount: Optional[Any] = None,
 ) -> Decimal:
     cat = (charge_category or "MISC").strip().upper()
+    if cat == "OTHER":
+        cat = "MISC"
     amt = money(unit_amount) if unit_amount is not None else None
 
     rules = (
@@ -196,15 +198,32 @@ async def resolve_gst_rate(
     return Decimal("18.00")
 
 
+async def is_outlet_tax_inclusive(session: AsyncSession, outlet_id: int) -> bool:
+    """Returns True when the outlet has enabled tax-inclusive pricing."""
+    val = (
+        await session.execute(
+            select(OutletTaxSettings.is_tax_inclusive).where(OutletTaxSettings.outlet_id == outlet_id)
+        )
+    ).scalar_one_or_none()
+    return bool(val)
+
+
 async def compute_room_charges_for_outlet(
     session: AsyncSession,
     outlet_id: int,
     rate_per_night: Any,
     nights: int,
+    is_hourly: bool = False,
 ) -> Tuple[Decimal, Decimal, Decimal, Decimal]:
     """Resolves outlet-configured GST slab and returns (total_room_charges, tax_rate, tax_amount, grand_total)."""
     rate = money(rate_per_night)
     total = money(rate * nights)
-    tax_rate = await resolve_gst_rate(session, outlet_id, "ROOM_CHARGE", rate)
+    # Under Indian GST, accommodation slab is based on the single-day room tariff (so hourly stays check max(rate, total))
+    slab_basis = max(rate, total) if is_hourly else rate
+    tax_rate = await resolve_gst_rate(session, outlet_id, "ROOM_CHARGE", slab_basis)
+    if await is_outlet_tax_inclusive(session, outlet_id):
+        base = money(total * Decimal("100") / (Decimal("100") + tax_rate)) if tax_rate > 0 else total
+        tax = money(total - base)
+        return base, tax_rate, tax, total
     tax = money(total * tax_rate / Decimal("100"))
     return total, tax_rate, tax, money(total + tax)
